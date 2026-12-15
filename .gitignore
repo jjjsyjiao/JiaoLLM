@@ -1,0 +1,26 @@
+# 系统文件和编辑器配置
+.DS_Store
+.idea/
+.vscode/
+
+# Python 虚拟环境和缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 第一章中由 PyCharm 自动生成的欢迎脚本
+/第一章 Transformer/main.py
+
+# 本机配置和训练产物
+.env
+.env.*
+!.env.example
+checkpoints/
+runs/
+wandb/
+*.ckpt
+*.safetensors
+*.pth
+*.pt
