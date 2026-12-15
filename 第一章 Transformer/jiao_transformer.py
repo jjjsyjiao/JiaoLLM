@@ -6,7 +6,7 @@
 
 import math
 from dataclasses import dataclass
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Protocol, Tuple, Union, runtime_checkable
 
 import torch
 from torch import nn
@@ -42,6 +42,7 @@ class JiaoConfig:
     aux_loss_alpha: float = 0.1  # 负载均衡辅助损失的权重
     seq_aux: bool = True  # 按序列计算辅助损失
     norm_topk_prob: bool = True  # 将选中专家的权重归一化
+    tie_word_embeddings: bool = True  # 输入词嵌入和输出投影是否共用一张表
 
 
 class RMSNorm(nn.Module):
@@ -53,7 +54,7 @@ class RMSNorm(nn.Module):
     def _norm(self, x):
         #x / sqrt(mean(x²) + ε) * γ
         # torch.rsqrt：取平方根的倒数
-        # mean(-1) ：表示沿着 H 这一维求平均，对每个 (b,t) 位置分别算自己隐藏向量的平方均值；keepdim=True 让结果保持 [B,T,1]，方便广播回去逐元素相除。 RMSNorm 是“每个 token 内部、跨隐藏维度”的归一化，不跨 token、不跨样本。
+        # 每个 token 单独对 H 个特征求平方均值。keepdim=True 让结果保留为 [T, 1]。
         # self.eps：加 ε
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
 
@@ -62,9 +63,9 @@ class RMSNorm(nn.Module):
         return self.weight * self._norm(x.float()).type_as(x)
 
 
-def precompute_freqs_cis(dim: int, end: int = int(32 * 1024), theta: float = 1e6):
+def precompute_freqs_cis(dim: int, end: int = int(32 * 1024), theta: float = 1e6, device=None):
     #freqs：旋转频率；（两维度一组）生成 dim/2 个旋转频率，每个对应一组维度；形状 [dim/2]
-    freqs = 1.0 / (theta ** (torch.arange(0, dim, 2)[: (dim // 2)].float() / dim))
+    freqs = 1.0 / (theta ** (torch.arange(0, dim, 2, device=device).float() / dim))
     #t：位置；生成 0, 1, 2, ..., end-1，共 end 个位置；形状 [end]
     t = torch.arange(end, device=freqs.device)
     #freqs：角度； “外积”：位置 m × 频率 θ_i（两两组合相乘），得到角度 m·θ_i；形状 [end, dim/2]
@@ -84,22 +85,43 @@ def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
     k_embed = (k * cos.unsqueeze(unsqueeze_dim)) + (rotate_half(k) * sin.unsqueeze(unsqueeze_dim))
     return q_embed, k_embed
 
-#复制前:  [kv0, kv1] 复制后:  [kv0, kv0, kv0, kv0, kv1, kv1, kv1, kv1]
+
 def repeat_kv(x: torch.Tensor, n_rep: int) -> torch.Tensor:
-    """torch.repeat_interleave(x, dim=2, repeats=n_rep)"""
-    bs, slen, num_key_value_heads, head_dim = x.shape
+    """按头复制，例如两头各重复两份，[kv0, kv1] 变成 [kv0, kv0, kv1, kv1]。"""
     if n_rep == 1:
         return x
-    return (
-        x[:, :, :, None, :]   # [B, T, H_kv, 1, D]
-        .expand(bs, slen, num_key_value_heads, n_rep, head_dim) # [B, T, H_kv, n_rep, D]
-        .reshape(bs, slen, num_key_value_heads * n_rep, head_dim) # [B, T, H_kv*n_rep, D]
-    )
+    return x.repeat_interleave(n_rep, dim=-2)
+
+
+# 通常用列表保存每层的 (K, V)。外部动态缓存只需要提供下面两个方法。
+KVPair = Tuple[torch.Tensor, torch.Tensor]
+
+
+@runtime_checkable
+class DynamicKVCache(Protocol):
+    def get_seq_length(self) -> int: ...
+    def update(self, key: torch.Tensor, value: torch.Tensor, layer_idx: int) -> KVPair: ...
+
+
+KVCache = Union[List[Optional[KVPair]], DynamicKVCache]
+
+
+def _cache_length(pair: Optional[KVPair]) -> int:
+    # 兼容两种空缓存写法：None 和 (None, None)。
+    if pair is None:
+        return 0
+    key, value = pair
+    if key is None and value is None:
+        return 0
+    if key is None or value is None or key.shape != value.shape:
+        raise ValueError("同一层的 K 和 V 必须同时存在且形状一致")
+    return key.shape[-3]
 
 
 class Attention(nn.Module):
-    def __init__(self, args: JiaoConfig):
+    def __init__(self, args: JiaoConfig, layer_id: int = 0):
         super().__init__()
+        self.layer_id = layer_id
         self.num_key_value_heads = args.num_attention_heads if args.num_key_value_heads is None else args.num_key_value_heads
         assert args.num_attention_heads % self.num_key_value_heads == 0
         #num_attention_heads：Q的注意力的头数，即“有几头Q”
@@ -121,22 +143,29 @@ class Attention(nn.Module):
         # QK Normalization for training stability (Qwen3-style)
         self.q_norm = RMSNorm(self.head_dim, eps=1e-6)
         self.k_norm = RMSNorm(self.head_dim, eps=1e-6)
-        # print("WARNING: using slow attention. Flash Attention requires PyTorch >= 2.0")
+
+    def _update_cache(self, cache: DynamicKVCache, k: torch.Tensor, v: torch.Tensor) -> KVPair:
+        # 动态缓存按 [B, 头数, T, 每头维度] 存放数据。单句临时补上批次维。
+        single = k.ndim == 3
+        if single:
+            k, v = k.unsqueeze(0), v.unsqueeze(0)
+        k, v = cache.update(k.transpose(1, 2), v.transpose(1, 2), self.layer_id)
+        k, v = k.transpose(1, 2), v.transpose(1, 2)
+        return (k[0], v[0]) if single else (k, v)
 
     def forward(self,
                 x: torch.Tensor,
                 position_embeddings: Tuple[torch.Tensor, torch.Tensor],  # 修改为接收cos和sin
-                past_key_value: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+                past_key_value: Optional[Union[KVPair, DynamicKVCache]] = None,
                 use_cache=False,
                 attention_mask: Optional[torch.Tensor] = None):
-        # x:[B,T,H]
-        bsz, seq_len, _ = x.shape
-        # xq, xk, xv ：[B,T,H_Q/kv]
+        # 一句话的 x 形状为 [T, H]，示例中是 [3, 32]。
+        seq_len = x.shape[-2]
         xq, xk, xv = self.q_proj(x), self.k_proj(x), self.v_proj(x)
-        # xq, xk, xv ：三维变四维  ：[B,T,N_Q/kv,H_D] N_Q/kv有多少头，H_D每头有多少维
-        xq = xq.view(bsz, seq_len, self.n_local_heads, self.head_dim)
-        xk = xk.view(bsz, seq_len, self.n_local_kv_heads, self.head_dim)
-        xv = xv.view(bsz, seq_len, self.n_local_kv_heads, self.head_dim)
+        # 只拆最后一维。Q 由 [3, 32] 变成 [3, 4, 8]，K、V 由 [3, 16] 变成 [3, 2, 8]。
+        xq = xq.unflatten(-1, (self.n_local_heads, self.head_dim))
+        xk = xk.unflatten(-1, (self.n_local_kv_heads, self.head_dim))
+        xv = xv.unflatten(-1, (self.n_local_kv_heads, self.head_dim))
 
         # Apply QK normalization before RoPE (Qwen3-style)
         xq = self.q_norm(xq)
@@ -146,56 +175,57 @@ class Attention(nn.Module):
         cos, sin = position_embeddings
         xq, xk = apply_rotary_pos_emb(xq, xk, cos[:seq_len], sin[:seq_len])
 
-        # kv_cache实现
-        if past_key_value is not None and past_key_value[0] is not None:
-            xk = torch.cat([past_key_value[0], xk], dim=1)
-            xv = torch.cat([past_key_value[1], xv], dim=1)
+        # 历史 K、V 沿 token 这一维拼接，末尾三个维度依次是位置、头数、每头维度。
+        if isinstance(past_key_value, DynamicKVCache):
+            xk, xv = self._update_cache(past_key_value, xk, xv)
+        elif past_key_value is not None and past_key_value[0] is not None:
+            xk = torch.cat([past_key_value[0], xk], dim=-3)
+            xv = torch.cat([past_key_value[1], xv], dim=-3)
         past_kv = (xk, xv) if use_cache else None
 
-        # transpose：第 1 维和第 2 维互换，其他维度不变（注意：维度是从0开始的）
-        xq, xk, xv = (
-            xq.transpose(1, 2), # [B, T, N_q, H_D] → [B, N_q, T, H_D]
-            repeat_kv(xk, self.n_rep).transpose(1, 2),
-            repeat_kv(xv, self.n_rep).transpose(1, 2)
-        )
+        # 把头数移到位置前面，方便每头单独计算。三者的形状都是 [4, 3, 8]。
+        xq = xq.transpose(-3, -2)
+        xk = repeat_kv(xk, self.n_rep).transpose(-3, -2)
+        xv = repeat_kv(xv, self.n_rep).transpose(-3, -2)
 
-        if self.flash and seq_len != 1:
+        key_len = xk.shape[-2]
+        # 有缓存时，当前第一个查询能看到全部历史和它自己。两条计算路径共用这张掩码。
+        attn_mask = None
+        empty_rows = None
+        if not self.flash or key_len != seq_len or attention_mask is not None:
+            attn_mask = torch.triu(
+                torch.full((seq_len, key_len), float("-inf"), device=xq.device, dtype=xq.dtype),
+                diagonal=key_len - seq_len + 1,
+            )
+            if attention_mask is not None:
+                # 只在原有因果掩码上继续遮住填充位置，不能重新放开未来的 token。
+                valid = attention_mask.bool().unsqueeze(-2).unsqueeze(-2)
+                attn_mask = attn_mask.masked_fill(~valid, float("-inf"))
+                # 左侧填充可能让整行都不可见。避免对一整行负无穷做 softmax，最后将其输出清零。
+                empty_rows = attn_mask.isneginf().all(dim=-1, keepdim=True)
+                attn_mask = attn_mask.masked_fill(empty_rows, 0.0)
+
+        if self.flash:
             dropout_p = self.dropout if self.training else 0.0
-            attn_mask = None
-            if attention_mask is not None:
-                attn_mask = attention_mask.view(bsz, 1, 1, -1).expand(bsz, self.n_local_heads, seq_len, -1)
-                attn_mask = attn_mask.bool() if attention_mask is not None else None
-
-            output = F.scaled_dot_product_attention(xq, xk, xv, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=True)
+            output = F.scaled_dot_product_attention(
+                xq, xk, xv, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=attn_mask is None
+            )
         else:
-            # xk transpose(-2, -1)：交换倒数第二维和倒数第一维 。输出:  [B, N_q, H_D, T]
-            # @ 矩阵相乘：xq[B, N_q, T，H_D] 和上面相乘 = [B, N_q, T, T] 这就是注意力分数矩阵
-            # / math.sqrt(self.head_dim)目的：点积 Q·K 的方差随 head_dim 线性增长，除以 sqrt(head_dim) 把方差拉回约 1，防止 softmax 饱和、梯度消失，让注意力权重分布更健康
-            # 除以标准差后方差变成 1
+            # 每一头的 Q 和 K 的转置相乘，除以根号 d。4 个头各得到一个 [3, 3] 的矩阵。
             scores = (xq @ xk.transpose(-2, -1)) / math.sqrt(self.head_dim)
-            #加因果掩码，让每个 token 只能看到自己和左边的 token，看不到右边的（未来的）token
-            # triu = upper triangular（上三角）。它保留矩阵的上三角部分，其余置 0。
-            # 逐元素相加：允许位置：scores + 0 = scores，不变 ；禁止位置：scores + (-inf) = -inf
-            scores = scores + torch.triu(
-                torch.full((seq_len, seq_len), float("-inf"), device=scores.device), #创建一个 [T, T] 的张量，所有元素都是 -inf：
-                diagonal=1 #diagonal=1 表示从主对角线往上偏移 1 的位置开始保留
-            ).unsqueeze(0).unsqueeze(0)  # unsqueeze(0)在第0维插入一个长度为 1 的新维度；：[T, T] → [1, T, T] → [1, 1, T, T]
-
-            if attention_mask is not None:
-                extended_attention_mask = attention_mask.unsqueeze(1).unsqueeze(2)
-                extended_attention_mask = (1.0 - extended_attention_mask) * -1e9
-                scores = scores + extended_attention_mask
-
+            scores = scores + attn_mask
             scores = F.softmax(scores.float(), dim=-1).type_as(xq)
             # 对 scores 每个元素独立地以概率 p = config.dropout 置 0，其余元素除以 (1-p) 保持期望。评估模式下原样返回。
             # 第 i 个 token 这次前向可能“少看”几个允许看的 token。防止过度依赖某些位置的注意力连接
             scores = self.attn_dropout(scores)
-            #  [B, N_q, T, H_D] = [B, N_q, T, T] * [B, N_q, T, H_D]
+            # 每一头用 [3, 3] 的注意力权重乘 [3, 8] 的 V。
             output = scores @ xv
 
-        #output.transpose(1, 2)：[B, T, N_q, H_D]
-        #reshape(bsz, seq_len, -1)四维变回三维
-        output = output.transpose(1, 2).reshape(bsz, seq_len, -1)
+        if empty_rows is not None:
+            output = output.masked_fill(empty_rows, 0.0)
+
+        # 把 4 个头拼回去，[4, 3, 8] → [3, 4, 8] → [3, 32]。
+        output = output.transpose(-3, -2).flatten(-2)
         #resid_dropout：防止过度依赖注意力子层的输出
         output = self.resid_dropout(self.o_proj(output))
         return output, past_kv
@@ -270,9 +300,9 @@ class MoEGate(nn.Module):
         nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
 
     def forward(self, hidden_states):
-        bsz, seq_len, h = hidden_states.shape
-        #三维变两维
-        hidden_states = hidden_states.view(-1, h)
+        seq_len, h = hidden_states.shape[-2:]
+        # 路由器对每个 token 单独打分，单句输入已经是 [T, H]。
+        hidden_states = hidden_states.reshape(-1, h)
         # x @ W^T，把每个 token 的 H 维向量映射成 4 个专家的分数
         logits = F.linear(hidden_states, self.weight, None)
         if self.scoring_func == 'softmax':
@@ -293,6 +323,7 @@ class MoEGate(nn.Module):
         #alpha：MoE 负载均衡辅助损失（aux_loss）在总损失里的权重
         #aux_loss：辅助损失；专家使用越不均匀，aux_loss 越大，通过 alpha 加权后加进总损失，推动门控把 token 分散到各个专家。
         if self.training and self.alpha > 0.0:
+            bsz = hidden_states.shape[0] // seq_len
             scores_for_aux = scores
             aux_topk = self.top_k
             topk_idx_for_aux_loss = topk_idx.view(bsz, -1)
@@ -345,11 +376,10 @@ class MOEFeedForward(nn.Module):
     def forward(self, x):
         identity = x
         orig_shape = x.shape
-        bsz, seq_len, _ = x.shape
         # 使用门控机制选择专家
         topk_idx, topk_weight, aux_loss = self.gate(x)
-        #三维变两维度[B*T, H]
-        x = x.view(-1, x.shape[-1])
+        # 把所有 token 排成一张表，每行对应一个 token。
+        x = x.reshape(-1, x.shape[-1])
         flat_topk_idx = topk_idx.view(-1)
         # 训练模式：是“展开（也就是复制num_experts_per_tok份） → 逐专家填 → 合并加权”的流程，中间存了 top_k 份专家输出。
         # 推理模式：是“排序 → 逐专家切片 → 加权 → 直接累加”
@@ -410,7 +440,7 @@ class JiaoBlock(nn.Module):
         self.num_attention_heads = config.num_attention_heads
         self.hidden_size = config.hidden_size
         self.head_dim = config.hidden_size // config.num_attention_heads
-        self.self_attn = Attention(config)
+        self.self_attn = Attention(config, layer_id)
 
         self.layer_id = layer_id
         self.input_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -432,10 +462,6 @@ class JiaoBlock(nn.Module):
         return hidden_states, present_key_value
 
 
-# 每一层缓存一对 K、V 张量，未缓存的层用 None 占位。
-KVCache = List[Optional[Tuple[torch.Tensor, torch.Tensor]]]
-
-
 # nn.Module：PyTorch 所有神经网络模块的基类
 class JiaoModel(nn.Module):
     def __init__(self, config: JiaoConfig):
@@ -451,32 +477,62 @@ class JiaoModel(nn.Module):
         self.layers = nn.ModuleList([JiaoBlock(l, config) for l in range(self.num_hidden_layers)])
         self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-        # freqs_cos：每个位置每个维度的 cos 值
-        # freqs_sin：每个位置每个维度的 sin 值
-        freqs_cos, freqs_sin = precompute_freqs_cis(dim=config.hidden_size // config.num_attention_heads,
-                                                    end=config.max_position_embeddings, theta=config.rope_theta)
-        self.register_buffer("freqs_cos", freqs_cos, persistent=False)
-        self.register_buffer("freqs_sin", freqs_sin, persistent=False)
+        self.reset_rope()
+
+    def reset_rope(self):
+        # RoPE 表由配置决定，不写入权重文件。构造和加载模型时都在实际权重所在的设备上生成。
+        weight = self.embed_tokens.weight
+        cos, sin = precompute_freqs_cis(
+            dim=self.config.hidden_size // self.config.num_attention_heads,
+            end=self.config.max_position_embeddings,
+            theta=self.config.rope_theta,
+            device=weight.device,
+        )
+        self.register_buffer("freqs_cos", cos.to(weight.dtype), persistent=False)
+        self.register_buffer("freqs_sin", sin.to(weight.dtype), persistent=False)
 
     def forward(self,
                 input_ids: torch.Tensor,
                 attention_mask: Optional[torch.Tensor] = None,
                 past_key_values: Optional[KVCache] = None,
                 use_cache: bool = False):
-        seq_length = input_ids.shape[1]
-        past_key_values = past_key_values or [None] * len(self.layers)
-        start_pos = past_key_values[0][0].shape[1] if (past_key_values[0] is not None and past_key_values[0][0] is not None) else 0
+        # 一句话直接传 [T]。多句话一起传时，最后一维仍然是 T。
+        if input_ids.ndim not in (1, 2):
+            raise ValueError("input_ids 应为一句话的 [T] 或多句话的 [B, T]")
+        seq_length = input_ids.shape[-1]
+        # 先读历史长度，再更新各层缓存，保证所有层从同一个 RoPE 位置开始。
+        dynamic = isinstance(past_key_values, DynamicKVCache)
+        if dynamic:
+            start_pos = past_key_values.get_seq_length()
+        else:
+            past_key_values = past_key_values or [None] * len(self.layers)
+            if len(past_key_values) != len(self.layers):
+                raise ValueError("KV 缓存的层数必须和模型一致")
+            lengths = [_cache_length(pair) for pair in past_key_values]
+            if len(set(lengths)) > 1:
+                raise ValueError("每层 KV 缓存的历史长度必须一致")
+            start_pos = lengths[0] if lengths else 0
+
+        end_pos = start_pos + seq_length
+        if end_pos > self.config.max_position_embeddings:
+            raise ValueError("历史缓存和当前输入的总长度超过了 max_position_embeddings")
+        if attention_mask is not None:
+            if attention_mask.ndim == 2:
+                attention_mask = attention_mask.squeeze(0)
+            if attention_mask.shape not in ((end_pos,), (*input_ids.shape[:-1], end_pos)):
+                raise ValueError("attention_mask 应覆盖历史缓存和当前输入的全部位置")
 
         # dropout：防止模型过度依赖某些输入特征维度
         hidden_states = self.dropout(self.embed_tokens(input_ids))
 
         position_embeddings = (
-            self.freqs_cos[start_pos:start_pos + seq_length],
-            self.freqs_sin[start_pos:start_pos + seq_length]
+            self.freqs_cos[start_pos:end_pos],
+            self.freqs_sin[start_pos:end_pos]
         )
 
-        presents = []
-        for layer, past_key_value in zip(self.layers, past_key_values):
+        presents = past_key_values if dynamic else []
+        for i, layer in enumerate(self.layers):
+            past_key_value = past_key_values if dynamic else past_key_values[i]
             hidden_states, present = layer(
                 hidden_states,
                 position_embeddings,
@@ -484,7 +540,8 @@ class JiaoModel(nn.Module):
                 use_cache=use_cache,
                 attention_mask=attention_mask
             )
-            presents.append(present)
+            if use_cache and not dynamic:
+                presents.append(present)
 
         hidden_states = self.norm(hidden_states)
 
@@ -495,21 +552,25 @@ class JiaoModel(nn.Module):
             if isinstance(layer.mlp, MOEFeedForward)
         )
 
-        return hidden_states, presents, aux_loss
+        return hidden_states, presents if use_cache else None, aux_loss
 
 
 @dataclass
 class JiaoOutput:
     """一次前向计算的结果，例如 output.logits 是各个候选 token 的分数。"""
 
-    logits: torch.Tensor                      # [B, T_keep, V] 词表上的分数
-    last_hidden_state: torch.Tensor           # [B, T, H] 最后一层归一化后的向量
-    past_key_values: KVCache                 # 每层的 K、V，未开启缓存时每项为 None
+    logits: torch.Tensor                      # [T_keep, V] 每个保留位置的词表分数
+    last_hidden_state: torch.Tensor           # [T, H] 最后一层归一化后的向量
+    past_key_values: Optional[KVCache]        # 未开启缓存时为 None
     aux_loss: Union[torch.Tensor, int]        # MoE 辅助损失，未启用时为 0
+
+    @property
+    def cache(self):
+        return self.past_key_values
 
     def __getitem__(self, name: str):
         # 同时支持 output["logits"] 这种按名字取值的写法。
-        return vars(self)[name]
+        return self.cache if name == "cache" else vars(self)[name]
 
 
 class JiaoForCausalLM(nn.Module):
@@ -526,18 +587,46 @@ class JiaoForCausalLM(nn.Module):
             if isinstance(layer, (nn.Embedding, nn.Linear)):
                 nn.init.normal_(layer.weight, mean=0.0, std=0.02)
 
-        # 输入时按编号查表，输出时用同一张表给每个候选 token 打分。
-        self.model.embed_tokens.weight = self.lm_head.weight
+        # 默认共享权重。输入时按编号查表，输出时用同一张表给每个候选 token 打分。
+        if self.config.tie_word_embeddings:
+            self.model.embed_tokens.weight = self.lm_head.weight
+
+    def load_state_dict(self, state_dict, *args, **kwargs):
+        """恢复权重、共享关系和不保存在权重文件中的位置编码。"""
+        if self.config.tie_word_embeddings:
+            # 有些权重文件只存一份共享参数。补齐另一个名字，其他参数仍按原规则检查。
+            embedding, head = "model.embed_tokens.weight", "lm_head.weight"
+            if embedding in state_dict and head in state_dict:
+                if not torch.equal(state_dict[embedding], state_dict[head]):
+                    raise ValueError("输入和输出权重不同，请使用 tie_word_embeddings=False 加载独立权重")
+            elif embedding in state_dict or head in state_dict:
+                state_dict = state_dict.copy()
+                shared = state_dict[embedding] if embedding in state_dict else state_dict[head]
+                state_dict[embedding] = state_dict[head] = shared
+
+        result = super().load_state_dict(state_dict, *args, **kwargs)
+        if self.config.tie_word_embeddings:
+            # assign=True 加载时可能替换参数对象，因此在加载后重新关联。
+            self.lm_head.weight = self.model.embed_tokens.weight
+        self.model.reset_rope()
+        return result
 
     def forward(
         self,
-        input_ids: torch.Tensor,  # [B, T] 一批序列的 token 编号
+        input_ids: torch.Tensor,  # 一句话的 token 编号 [T]，也支持批量输入 [B, T]
         attention_mask: Optional[torch.Tensor] = None,  # 标记哪些位置有效
         past_key_values: Optional[KVCache] = None,  # 推理时可传入之前缓存的 K、V
-        use_cache: bool = False,  # 是否保留本次计算的 K、V
+        use_cache: bool = False,  # 是否返回缓存。外部动态缓存会原地更新。
         logits_to_keep: Union[int, torch.Tensor] = 0,
+        *,
+        cache: Optional[KVCache] = None,  # 也接受新版缓存参数名
     ) -> JiaoOutput:
-        # 第一步，得到每个位置的隐藏向量 [B, T, H]。
+        if cache is not None:
+            if past_key_values is not None and past_key_values is not cache:
+                raise ValueError("cache 和 past_key_values 不能指定不同的缓存")
+            past_key_values = cache
+
+        # 第一步，得到每个位置的隐藏向量 [T, H]。
         h, past_kvs, aux_loss = self.model(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -551,8 +640,8 @@ class JiaoForCausalLM(nn.Module):
         else:
             positions = logits_to_keep
 
-        # 第三步，投影到词表 [B, T_keep, V]。训练时通常直接用原始分数计算损失。
-        logits = self.lm_head(h[:, positions, :])
+        # 第三步，投影到词表 [T_keep, V]。训练时通常直接用原始分数计算损失。
+        logits = self.lm_head(h[..., positions, :])
         return JiaoOutput(
             logits=logits,
             last_hidden_state=h,
@@ -570,13 +659,13 @@ if __name__ == "__main__":
         flash_attn=False,  # 运行手写的注意力计算
     )
     model = JiaoForCausalLM(config).eval()
-    input_ids = torch.tensor([[3, 4, 5]])  # 用示例编号代表「今天」「天气」「预报」
+    input_ids = torch.tensor([3, 4, 5])  # 用示例编号代表「今天」「天气」「预报」
     with torch.no_grad():
         output = model(input_ids)
-        # 取第一个样本最后一个位置的分数，用 softmax 转成下一个 token 的概率。
-        next_probs = F.softmax(output.logits[0, -1], dim=-1)
+        # 取最后一个位置（“预报”）的分数，用 softmax 转成下一个 token 的概率。
+        next_probs = F.softmax(output.logits[-1], dim=-1)
 
-    print("输入编号的形状 [B, T]", input_ids.shape)
-    print("隐藏向量的形状 [B, T, H]", output.last_hidden_state.shape)
-    print("词表分数的形状 [B, T, V]", output.logits.shape)
+    print("输入编号的形状 [T]", input_ids.shape)
+    print("隐藏向量的形状 [T, H]", output.last_hidden_state.shape)
+    print("词表分数的形状 [T, V]", output.logits.shape)
     print("下一个 token 的概率（模型尚未训练，仅演示计算过程）", next_probs)
