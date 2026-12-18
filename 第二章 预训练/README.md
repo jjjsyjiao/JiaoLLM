@@ -6,6 +6,9 @@
 
 代码改编自 [MiniMind](https://github.com/jingyaogong/minimind)，保留 [Apache 2.0 许可](./MiniMind-LICENSE.txt)。训练数据和模型权重不包含在源码仓库中。
 
+预训练数据下载地址：https://www.modelscope.cn/datasets/gongjy/minimind_dataset/resolve/master/pretrain_t2t_mini.jsonl?view=false
+下载后，放入dataset文件夹内，文件重命名为pretrain_hq.jsonl
+
 ## 1. 环境安装
 
 使用 Python 3.11 或更新版本，在**本章目录（本 README 所在目录）**执行。以下命令适用于 macOS / Linux，已有虚拟环境可直接激活使用。
