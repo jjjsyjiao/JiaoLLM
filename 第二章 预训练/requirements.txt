@@ -1,0 +1,15 @@
+# Python >= 3.11
+# NVIDIA 用户先按 PyTorch 官网安装适配驱动的 CUDA 版本，再安装本文件。
+# 不固定 CPU/CUDA 构建；已安装且满足范围的 PyTorch 可以继续使用。
+torch>=2.6,<3
+
+# 自定义模型和网页已在以下版本验证。
+transformers==5.27.0
+streamlit==1.68.0
+numpy>=1.25,<3
+
+# DDP 和 torchrun 已包含在 PyTorch 中，无需额外安装。
+# 可选功能按需单独安装，以下注释不会被 pip 自动安装：
+# swanlab==0.10.7  # --use_swanlab
+# wandb            # --use_wandb
+# openai           # web_demo.py 的 API 模式

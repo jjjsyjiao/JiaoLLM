@@ -10,8 +10,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# 第一章中由 PyCharm 自动生成的欢迎脚本
+# 由 PyCharm 自动生成的欢迎脚本
 /第一章 Transformer/main.py
+/第二章 预训练/main.py
 
 # 本机配置和训练产物
 .env
@@ -24,3 +25,9 @@ wandb/
 *.safetensors
 *.pth
 *.pt
+
+# 第二章本地数据、导出模型和训练日志
+/第二章 预训练/dataset/*.jsonl
+/第二章 预训练/pretrain_512/
+/第二章 预训练/out*/
+swanlog/
