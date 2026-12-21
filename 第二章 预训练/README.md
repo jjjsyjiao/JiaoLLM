@@ -9,6 +9,8 @@
 预训练数据下载地址：https://www.modelscope.cn/datasets/gongjy/minimind_dataset/resolve/master/pretrain_t2t_mini.jsonl?view=false
 下载后，放入dataset文件夹内，文件重命名为pretrain_hq.jsonl
 
+**整个章节保姆级教学文档请查看：LLM训练原理与实战-预训练.pdf**
+
 ## 1. 环境安装
 
 使用 Python 3.11 或更新版本，在**本章目录（本 README 所在目录）**执行。以下命令适用于 macOS / Linux，已有虚拟环境可直接激活使用。
