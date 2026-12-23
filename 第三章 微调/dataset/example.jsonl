@@ -1,0 +1,2 @@
+{"conversations":[{"role":"user","content":"请用一句话解释什么是微调。"},{"role":"assistant","content":"微调是在已有模型上，用特定任务的数据继续训练，让它更适合完成这个任务。"}]}
+{"conversations":[{"role":"system","content":"请使用简短、清楚的中文回答。"},{"role":"user","content":"请写一句鼓励坚持学习的话。"},{"role":"assistant","content":"每天学懂一点，持续积累就会看到进步。"}]}

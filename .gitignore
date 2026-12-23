@@ -31,3 +31,9 @@ wandb/
 /第二章 预训练/pretrain_512/
 /第二章 预训练/out*/
 swanlog/
+
+# 第三章本地数据、权重配置、导出模型和训练日志
+/第三章 微调/dataset/*.jsonl
+!/第三章 微调/dataset/example.jsonl
+/第三章 微调/minimind-*/
+/第三章 微调/out*/
