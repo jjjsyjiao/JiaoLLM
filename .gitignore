@@ -37,3 +37,6 @@ swanlog/
 !/第三章 微调/dataset/example.jsonl
 /第三章 微调/minimind-*/
 /第三章 微调/out*/
+!/第三章 微调/out/
+/第三章 微调/out/*
+!/第三章 微调/out/pretrain_512.pth

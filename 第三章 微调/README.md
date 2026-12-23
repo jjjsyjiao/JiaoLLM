@@ -2,9 +2,11 @@
 
 《LLM 三个训练阶段的原理与实战》配套源码。在[第二章预训练](../第二章%20预训练/README.md)得到的模型上，分别进行**全量监督微调（Full SFT）**和 **LoRA 微调**，再打包成 Hugging Face 格式，在网页里比较回答。
 
-本章使用 MiniMind 教学模型：隐藏维度 512、8 层、词表大小 6,400，基座约 25.83M 参数。源码包含模型、分词器、训练脚本、转换脚本和网页；训练数据、模型权重、日志与导出目录在本地准备。
+本章使用 MiniMind 教学模型：隐藏维度 512、8 层、词表大小 6,400，基座约 25.83M 参数。仓库包含模型、分词器、训练脚本、转换脚本、网页，以及可直接使用的预训练权重 [out/pretrain_512.pth](./out/pretrain_512.pth)（约 55.55 MiB）；训练数据另行下载，微调权重、日志与导出目录在本地生成。
 
 **两条路线都从 `out/pretrain_512.pth` 出发。LoRA 不需要先跑全量微调，也不默认加载 `full_sft_512.pth`。** 已有同结构的预训练权重，可以直接开始本章；已有微调产物，可以跳到[打包模型](#6-打包-hugging-face-模型)。
+
+**微调样本数据下载参考地址：https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files 迷你版全参数微调数据sft_t2t_mini.jsonl和LoRA微调数据lora_medical.jsonl，下载后，放入dataset文件夹内，迷你版全参数微调数据文件重命名为sft_512_mini.jsonl**
 
 ## 1. 先看清楚微调在做什么
 
@@ -66,7 +68,8 @@ W 冻结，A 用小随机数初始化，B 从全零开始，因此刚插入 LoRA
 ├── scripts/
 │   ├── web_demo.py
 │   └── web_demo.css
-└── out/                          # 自行准备基座，训练后生成产物
+└── out/
+    └── pretrain_512.pth           # 仓库附带的预训练底座，其余训练产物留在本地
 ```
 
 使用 **Python 3.11 或更新版本**。以下命令适用于 macOS / Linux；除全量微调明确要求进入 `trainer/` 外，均在**本章目录（本 README 所在目录）**执行。
@@ -93,7 +96,9 @@ LoRA 和网页自动按 CUDA → MPS → CPU 选择设备。训练也可以显�
 
 ## 3. 准备同一份预训练底座
 
-本章默认需要 `out/pretrain_512.pth`。它应来自本仓库第二章，且使用相同模型结构和 tokenizer。已有该文件时跳过复制：
+本章已附带可直接使用的 [out/pretrain_512.pth](./out/pretrain_512.pth)，下载完整仓库后无需再复制或预训练。全量微调和 LoRA 默认都以它为底座。
+
+如果希望使用自己在第二章训练的结果，请确认模型结构和 tokenizer 相同，再用下面的命令替换；已有权重会被覆盖：
 
 ```bash
 mkdir -p out
@@ -102,7 +107,7 @@ cp "../第二章 预训练/out/pretrain_512.pth" out/pretrain_512.pth
 
 训练与转换支持直接保存的 `state_dict`，也支持模型权重位于 `checkpoint["model"]` 的 checkpoint。加载时严格检查参数名和形状。不要仅凭“MiniMind”这个名称替换为其他版本的权重；Q/K 归一化、层数、维度或词表不同都会影响兼容性。
 
-本仓库不附带训练好的权重，也不会自动下载基座。没有基座时，先完成第二章。`model/` 里的是模型代码和 tokenizer，不是预训练参数。
+`out/` 中只发布这一份预训练底座。全量微调、LoRA adapter 和 HF 模型包需要按后续步骤生成；训练脚本不会自动下载缺失的基座。`model/` 里的是模型代码和 tokenizer，预训练参数在 `out/pretrain_512.pth` 中。
 
 ## 4. 准备对话数据
 
@@ -286,7 +291,7 @@ LoRA 包存在时默认选中它。切换模型会清空旧对话，避免把上
 
 | 现象 | 检查方式 |
 | --- | --- |
-| 找不到 `pretrain_512.pth` | 先完成第二章，把同结构基座放到本章 `out/`；LoRA 也可以显式指定 `--base_checkpoint` |
+| 找不到 `pretrain_512.pth` | 检查是否下载了完整仓库，也可单独下载本章 `out/pretrain_512.pth`；使用自己的同结构底座时，LoRA 可显式指定 `--base_checkpoint` |
 | 全量训练找不到 tokenizer / 数据 | 在 `trainer/` 中运行全量脚本，检查 `../model`、`../dataset` 路径 |
 | 权重缺键、多键或尺寸不匹配 | 核对模型结构、Q/K 归一化和 tokenizer，不要通过放宽加载检查掩盖版本不一致 |
 | GPU 不可用或 BF16 报错 | 检查 PyTorch 后端和硬件支持，使用合适的设备与精度参数 |
