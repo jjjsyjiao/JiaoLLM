@@ -1,51 +1,40 @@
 # JiaoLLM · LLM 三个训练阶段的原理与实战
 
-## 系列文章前言
+一段文本怎样变成模型能读懂的数字？模型怎样学会预测下一个词，又怎样学会按要求回答问题？微调结束后，怎么判断它真的答得更好了？
 
-网上 LLM（大语言模型）相关文章很多，Transformer 架构讲的也很多，很多都太过于专业术语，或者不够全面，普通人去解读整合门槛很高。我花了大量的时间去深入 Transformer 架构原理和大模型训练代码实战，本文的宗旨在于，**揭开大语言模型的神秘面纱，帮助普通人快速而全面的了解大语言模型的由来，并深入掌握其中原理，最终可以训练出自己的模型。**
+这套教程面向想动手训练大语言模型的同学。我们先用 PyTorch 写一个小型 Transformer，再把 **预训练、微调、强化学习** 三个训练阶段串起来。学完微调，先在第四章做一次模型评估，看看哪些能力有提升、哪些问题仍然存在，再进入第五章的强化学习。
 
-整个文章分五个部分，第一篇想讲 **Transformer 架构**，这是大语言模型训练的基石。后面三篇分别对应大语言模型训练的三个阶段：**预训练、微调、强化学习**，三个阶段从深入原理，到代码实战，代码均上传到了 [GitHub 开源平台](https://github.com/jjjsyjiao/JiaoLLM)，可以直接下载到本地。最后一篇**模型部署**，手把手教大家如何租英伟达显卡训练模型，并把训练好的模型和参数整体打包成 Hugging Face（开源模型社区和工具库）格式发布。
-
-如果你对语言模型训练的三个阶段：预训练、微调、强化学习毫无概念，强烈推荐你先看一下 Andrej Karpathy（OpenAI 的创始成员之一）讲的大模型的由来：
-
-**[【4K中字】深入浅出像 ChatGPT 这样的大模型 - Andrej Karpathy](https://www.bilibili.com/video/BV1HZgKzPEiG/)**
-
-这是目前我看过最经典的讲大模型由来的视频了，视频 3 个小时，干货满满，看完会很有收获。
-
-本文适合基于已经掌握这些背景概念以后，想要深入理解 Transformer，预训练、微调、强化学习原理与实战的同学，用最简单的大白话拆解其中原理并手把手教你手搓一个模型出来。
-
-本文文本纯手敲，架构流程图纯手画，非 AI 生成，不说废话，全是干货，创作不易，如果喜欢可以点个 **Star**～
-
-> **源码更新进度**　前三章已包含配套示例。第二章覆盖文本准备、预训练、Hugging Face 模型打包和网页演示。第三章在同一份 MiniMind 预训练权重上分别进行全量微调和 LoRA 微调，提供数据准备、LoRA 合并、Hugging Face 打包与网页对照教程。
-
-## 从第一章开始
-
-把「今天 / 天气 / 预报」换成「今天 / 天气 / 不错」，模型读到「天气」时，对下一个词的预测会变吗？
-
-第一章用一个只有两层的 Transformer 来验证。你可以在普通电脑上运行它，跟着三个词元从输入编号走到输出概率，再改动一个编号，看看哪些位置的预测发生了变化。
-
-**[读第一章教程](./第一章%20Transformer/README.md)** · [查看手写模型](./第一章%20Transformer/jiao_transformer.py) · [下载全部源码](https://github.com/jjjsyjiao/JiaoLLM/archive/refs/heads/main.zip)
-
-已经跑通第一章？继续阅读 **[第二章 · 预训练实战](./第二章%20预训练/README.md)**，从文本开始训练模型，最后打包并在浏览器里查看生成效果。
+**[从第一章开始](./第一章%20Transformer/README.md)** · **[直接做模型评估](./第四章%20模型评估/README.md)** · [下载全部源码](https://github.com/jjjsyjiao/JiaoLLM/archive/refs/heads/main.zip)
 
 ## 章节目录
 
-| 章节 | 学习主题 | 进度 |
+| 章节 | 跟着做什么 | 配套资料 |
 | --- | --- | --- |
-| [第一章 · Transformer](./第一章%20Transformer/) | 词嵌入、注意力、位置编码、前馈网络和下一个词元的预测 | 已发布 |
-| [第二章 · 预训练](./第二章%20预训练/README.md) | 从文本训练模型，导出 Hugging Face 格式并运行网页演示 | 源码已更新 |
-| [第三章 · 微调](./第三章%20微调/README.md) | 对话监督、全量 SFT 与 LoRA、模型合并打包和网页对照 | 源码已更新 |
-| 第四章 · 强化学习 | 反馈如何影响模型的回答 | 待更新 |
-| 第五章 · 模型部署 | 怎样把训练好的模型运行起来 | 待更新 |
+| [第一章 · Transformer](./第一章%20Transformer/README.md) | 手写词嵌入、注意力和前馈网络，观察下一词元的概率 | [模型代码](./第一章%20Transformer/jiao_transformer.py) · [讲义 PDF](./第一章%20Transformer/LLM三个训练阶段的原理与实战——Transformer架构.pdf) |
+| [第二章 · 预训练](./第二章%20预训练/README.md) | 从文本训练 MiniMind，导出 Hugging Face 格式并运行网页演示 | [训练代码](./第二章%20预训练/trainer/) · [讲义 PDF](./第二章%20预训练/LLM训练原理与实战-预训练.pdf) |
+| [第三章 · 微调](./第三章%20微调/README.md) | 在同一个 MiniMind 底座上分别做全量 SFT 和 LoRA 微调，对比生成效果 | [训练代码](./第三章%20微调/trainer/) · [预训练权重](./第三章%20微调/out/pretrain_512.pth) |
+| [第四章 · 模型评估](./第四章%20模型评估/README.md) | 用 Qwen3.5-2B 对比微调前后的通用能力、领域能力和业务可靠性 | [评测教程](./第四章%20模型评估/eval/README.md) · [60 个子任务与指标](./第四章%20模型评估/eval/blueprint.csv) |
+| [第五章 · 强化学习](./第五章%20强化学习/) | 学习怎样利用反馈改进回答 | 待更新 |
 
-## 第一次运行
+## 从哪里开始
 
-1. 下载并解压源码，进入 `第一章 Transformer` 文件夹。
-2. 按[安装步骤](./第一章%20Transformer/README.md)准备 Python 和 PyTorch。示例使用 CPU 即可，无需下载模型权重或分词器。
-3. 在装好 PyTorch 的环境里运行 `python jiao_transformer.py`。看到三组形状和 16 个概率后，试试教程里的因果掩码实验。
+**第一次接触 Transformer**　把「今天 / 天气 / 预报」换成「今天 / 天气 / 不错」，模型读到「天气」时，对下一个词的预测会变吗？第一章用一个两层模型做实验。按[环境准备步骤](./第一章%20Transformer/README.md)安装 PyTorch 后，在仓库根目录运行以下命令。普通电脑的 CPU 就能完成，无需下载权重。
 
-示例模型尚未训练。第一章先看清楚一次预测是怎样算出来的，第二章再学习如何让预测越来越准。
+```bash
+cd "第一章 Transformer"
+python jiao_transformer.py
+```
 
-## 代码来源
+**想从头训练一个小模型**　从[第二章](./第二章%20预训练/README.md)开始准备文本、训练并保存权重。也可以直接使用[第三章](./第三章%20微调/README.md)附带的预训练权重练习微调。两章的训练数据按各自 README 下载。
 
-第一章的模型代码改编自 [MiniMind](https://github.com/jingyaogong/minimind) 的 [模型实现](https://github.com/jingyaogong/minimind/blob/4e35fb9da8aa9de05704ef146656584f9e916a69/model/model_minimind.py)。教学版使用 PyTorch 搭建模型，用 Python 标准库管理配置和输出，补充了中文注释和可直接运行的示例。感谢原项目的贡献者。[查看 MiniMind 的 Apache 2.0 许可文本](./第一章%20Transformer/MiniMind-LICENSE.txt)
+**想验证微调有没有用**　[第四章](./第四章%20模型评估/README.md)可以独立运行，使用 Qwen3.5-2B 和配套的 LoRA 适配器。先用虚构的图书馆问答练习，再将评测题替换成自己的数据。可以先运行不需要模型权重的测试，或用本地模型生成逐题对比报告。第三章的 MiniMind 权重与第四章的 Qwen 架构不同，两章请分别准备环境和权重。
+
+## 推荐学习资料
+
+如果想先了解大语言模型从训练到对话的全过程，推荐 Andrej Karpathy 的[《深入浅出像 ChatGPT 这样的大模型》中文字幕版](https://www.bilibili.com/video/BV1HZgKzPEiG/)。看完可以带着问题回到每章的小实验。
+
+## 代码来源与致谢
+
+前三章的教学代码参考 [MiniMind](https://github.com/jingyaogong/minimind) 的[模型实现](https://github.com/jingyaogong/minimind/blob/4e35fb9da8aa9de05704ef146656584f9e916a69/model/model_minimind.py)，各章保留了 [Apache 2.0 许可文本](./第一章%20Transformer/MiniMind-LICENSE.txt)。第四章使用 [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B)、[PEFT](https://github.com/huggingface/peft) 和 [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness/tree/v0.4.13)。感谢这些开源项目的贡献者。
+
+如果这套教程对你有帮助，欢迎给 [JiaoLLM](https://github.com/jjjsyjiao/JiaoLLM) 点个 Star。

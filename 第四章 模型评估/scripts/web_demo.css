@@ -1,0 +1,74 @@
+/* 沿用第二章模型实验室的纸色和朱红色。 */
+.stApp {
+    --paper: #fffdfa;
+    --ink: #261f1a;
+    --muted: #70665c;
+    --line: #e5ded2;
+    --accent: #bf3718;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.stApp .stAppHeader, .stBottom > div { background: var(--paper); }
+.stApp .stAppDeployButton, [data-testid="stSkillsNudgeAnchor"] { display: none; }
+.stApp .stMainBlockContainer { padding-top: 4rem; }
+.stApp .stBottomBlockContainer { padding-bottom: 2rem; }
+.stApp .stSidebar { background: #f8f4ec; color: var(--ink); border-right: 1px solid var(--line); }
+.stApp .stSidebar [data-testid="stSidebarUserContent"] { padding-top: .5rem; }
+.lab, .status { display: flex; align-items: center; gap: .65rem; }
+.lab { font-weight: 600; font-size: 1.25rem; padding-bottom: 1.1rem; }
+.lab img { width: 1.7rem; flex-shrink: 0; }
+.stSidebar hr { margin-block: .4rem; border-color: var(--line); }
+.stSidebar [data-testid="stWidgetLabel"], .stSidebar [role="radiogroup"] label { color: var(--ink); }
+.stSidebar [data-testid="stSliderTickBar"], .stAppHeader [data-testid="stIconMaterial"] { color: var(--muted); }
+.stSidebar [data-testid="stSliderThumbValue"] { color: var(--accent); }
+.stSidebar [data-testid="stTextAreaRootElement"], .stSidebar button[kind="secondary"] {
+    background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 12px;
+}
+.stSidebar button[kind="secondary"] { min-height: 44px; }
+.stSidebar button[kind="secondary"]:hover { color: var(--accent); border-color: var(--accent); }
+.stSidebar textarea, .stApp .stChatInput textarea { color: var(--ink); }
+.stApp textarea::placeholder { color: var(--muted); }
+.status { color: var(--muted); flex-wrap: wrap; font-size: .9rem; border-bottom: 1px solid var(--line); padding-bottom: 1rem; }
+.status strong { font: 600 1rem ui-monospace, Menlo, monospace; color: var(--ink); margin-right: auto; }
+.status span + span { border-left: 1px solid var(--line); padding-left: .7rem; font: .85rem ui-monospace, Menlo, monospace; }
+.intro { text-align: center; padding-top: clamp(1rem, 16vh, 13rem); }
+.intro img { display: block; width: min(17rem, 75%); margin: 0 auto 1rem; }
+.stApp .intro h1 { font: 600 clamp(1.6rem, 4vw, 2.4rem)/1.4 "Songti SC", "Noto Serif CJK SC", serif; padding: 0; margin: 0; color: var(--ink); }
+.intro p { color: var(--muted); line-height: 1.8; text-wrap: balance; margin: .8rem 0 .6rem; }
+.stApp .st-key-examples { gap: .6rem; }
+.st-key-examples button {
+    min-height: 44px; padding-inline: 1.15rem; border: 1px solid var(--line); border-radius: 24px;
+    color: var(--ink); background: var(--paper);
+}
+.st-key-examples button:hover { color: var(--accent); background: #faf1e8; border-color: #d5bca9; }
+.question { width: fit-content; max-width: 87%; margin: 1rem 0 .5rem auto; padding: .8rem 1.1rem; border-radius: 18px 18px 4px 18px; background: #f5ebde; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.stApp .stChatMessage { background: transparent; padding-inline: 0; }
+.stApp .stChatMessage [data-testid="stChatMessageContent"] { color: var(--ink); }
+.stMain .stMarkdown p { line-height: 1.8; }
+.stMain [data-testid="stColumn"] { padding-top: .9rem; border-top: 1px solid var(--line); }
+.stMain [data-testid="stColumn"]:last-child { border-color: var(--accent); }
+.stApp .stChatInput > div {
+    padding: .7rem 1rem; color: var(--ink); background: #fff; border: 1px solid #d9d1c4;
+    box-shadow: 0 4px 16px #5034050d; border-radius: 20px;
+}
+.stApp .stChatInput > div:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #bf371814; }
+.stChatInput [data-testid="stChatInputSubmitButton"] {
+    height: 44px; width: 44px; background: var(--accent); color: white; border-radius: 50%;
+}
+.stChatInput [data-testid="stChatInputSubmitButton"]:disabled { background: #f5e3da; color: var(--accent); }
+.stApp button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+    .stApp .stBottomBlockContainer { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+    .stAppHeader button, .stSidebar [role="radiogroup"] label { min-height: 44px; }
+    .stAppHeader button { min-width: 44px; }
+    .intro { padding-top: 12vh; }
+    .st-key-examples button { padding-inline: .7rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .intro { animation: arrive .35s ease-out; }
+    .stButton button, .stChatInput button { transition: transform .15s, background-color .15s; }
+    .stButton button:hover, .stChatInput button:enabled:hover { transform: translateY(-1px); }
+    .stButton button:active, .stChatInput button:active { transform: scale(.98); }
+    @keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
+}

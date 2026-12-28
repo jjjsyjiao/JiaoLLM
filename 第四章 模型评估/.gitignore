@@ -1,0 +1,32 @@
+# 本地下载、训练、评测与复核产物
+/models/
+/out*/
+/runs/
+/public_cache/
+/.cache/
+/.venv/
+*.safetensors
+*.bin
+*.parquet
+*.zip
+*.log
+*.jsonl
+/本地报告/
+# 只跟踪教学示例。自备数据和本地配置请放在下列忽略目录中。
+/dataset/*
+!/dataset/example.jsonl
+!/dataset/demo.example.json
+/eval/data/
+/eval/fixtures/
+/eval/tasks/
+/eval/public_cache/
+/eval/review/
+/eval/report/
+/eval/tmp/
+/private/
+!/eval/examples/choice.jsonl
+!/eval/examples/continuation.jsonl
+!/eval/examples/domain_gen.jsonl
+!/eval/examples/passages.jsonl
+!/eval/examples/risk_gen.jsonl
+!/eval/examples/robust_gen.jsonl
