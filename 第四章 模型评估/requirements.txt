@@ -4,6 +4,8 @@ peft==0.22.0
 # Apple Silicon 使用经过本地训练和离线测试的 PyTorch 版本。
 torch==2.15.0; sys_platform == "darwin" and platform_machine == "arm64"
 torch>=2.8,<3; sys_platform != "darwin" or platform_machine != "arm64"
+# CLI 直接加载本章 LoRA 时，hf-multimodal 会初始化 Qwen 的多模态处理器。
+torchvision>=0.23
 accelerate>=1.10,<2
 safetensors>=0.8,<1
 datasets>=3

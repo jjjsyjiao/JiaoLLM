@@ -1,8 +1,61 @@
-# 从一道题到一份评测报告
+# 进阶实战 · 用 Python API 对比微调前后的模型
 
-[返回第四章](../README.md) · [完整指标表](./blueprint.csv) · [示例题库](./examples/) · [评分函数](./scoring.py)
+[返回第四章](../README.md) · [基础实战 · CLI 命令行](./cli/README.md) · [完整指标表](./blueprint.csv) · [示例题库](./examples/) · [评分函数](./scoring.py)
 
-本页所有命令均在 **第四章 模型评估** 目录执行。若还没有准备环境，请先按[第四章运行指南](../README.md)完成安装。
+本页所有命令均在 **第四章 模型评估** 目录执行。请先按[环境准备](../README.md#环境准备)安装依赖和模型。可以直接从本页开始，程序会自行准备评测任务。
+
+## 从命令行走进 Python API
+
+先用原模型做一道选择题 `qa_01` 和一道生成题 `qa_30`。这和[基础篇的双任务实验](./cli/README.md#2-拆开脚本直接运行-lm_eval)使用相同的公开样本。如果已按第四章首页生成 `out/api-first/`，直接打开其中的 `report.html` 即可。
+
+```bash
+python eval/run.py --model base --tasks qa_01 qa_30 --data-dir eval/examples \
+  --device cpu --batch-size 1 --out out/api-first
+```
+
+两种入口都可以在终端运行。区别在于谁负责加载模型、组织任务、处理评测结果。
+
+| 想跟踪的步骤 | 原生 `lm_eval` | 本章 Python API |
+| --- | --- | --- |
+| 启动评测 | [框架命令行](https://github.com/EleutherAI/lm-evaluation-harness/blob/v0.4.13/lm_eval/_cli/run.py)调用 `simple_evaluate()` | [run.py](./run.py) 的 `main()` 选择任务和模型。`--model both` 按顺序运行原模型和 LoRA |
+| 读取题库 | `--include_path` 指向 YAML 目录，`--tasks` 指定任务 | [build.py](./build.py) 的 `build()` 导出临时配置，[inference.py](./inference.py) 的 `load_tasks()` 用 `TaskManager.load()` 展开分组 |
+| 加载模型 | `--model hf` 选择后端，`--model_args` 提供权重路径等参数 | `--model base`、`lora` 或 `both` 选择模型版本。`load_lm()` 加载完整 Qwen 底座，按需挂载适配器，再封装成 `QwenLM` |
+| 执行推理和打分 | `simple_evaluate()` 内部调用 [`evaluate()`](https://github.com/EleutherAI/lm-evaluation-harness/blob/v0.4.13/lm_eval/evaluator.py) | `custom()` 先用 `check_prompts()` 检查输入，再按任务类型分批调用相同的 `evaluate()`。内置基准走 `general()` |
+| 保存结果 | `--log_samples` 和 `--output_path` 保留框架原始记录 | `record()` 整理自定义任务逐题记录，[report.py](./report.py) 从记录复算指标并生成 HTML。两版开放题还会生成[匿名复核题单](#5-匿名复核) |
+
+在 [inference.py 的 `custom()`](./inference.py) 中找到这段调用。`lm` 是已加载的模型，`subset` 是本批任务名到任务对象的映射。`chat` 只在选择题和生成题中为真。续写和滚动文本保留原文。
+
+```python
+evaluated = evaluator.evaluate(
+    lm=lm,
+    task_dict={"tasks": subset},
+    log_samples=True,
+    bootstrap_iters=0,
+    system_instruction=system if chat else None,
+    apply_chat_template=chat,
+    fewshot_as_multiturn=chat,
+)
+```
+
+可以在这段代码后打断点。两道题分两批运行，第一次查看 `evaluated["results"]["qa_01"]["acc,none"]` 和 `evaluated["samples"]["qa_01"][0]["filtered_resps"]`，分别得到准确率和四个候选的评分结果。第二次把任务名换成 `qa_30`，指标键换成 `pass_rate,none`，此时 `filtered_resps[0]` 就是生成回答。
+
+也可以直接读保存的结果，无需再次推理。
+
+```bash
+python - <<'PY'
+import json
+from pathlib import Path
+
+for line in Path("out/api-first/base.jsonl").read_text(encoding="utf-8").splitlines():
+    row = json.loads(line)
+    print(row["task"], row["doc"]["id"], row["prediction"])
+    print(row["key"], row["value"], row["framework_score"])
+PY
+```
+
+`value` 是单条样本的分值，`framework_score` 是框架汇总整个任务的得分。两道示例题各占一个任务，两个数会相同。一个场景有多种问法时，严格通过率需要把这些回答一起判断。
+
+准备好[本章的 LoRA](../README.md#准备-lora-适配器)后，按[两题对照实验](../README.md#先用两道题生成对照报告)切换到 `--model both`。看明白逐题差异后，再把 `--tasks` 扩展到下表的分组或[加入通用基准](../README.md#通用能力)。
 
 ## 1. 选择评测范围
 
@@ -145,7 +198,7 @@ metric_list:
 
 ## 5. 匿名复核
 
-双模型对比包含开放题时，程序逐题随机打乱原模型和 LoRA 的先后顺序。先将 `review.jsonl` 复制为 `grades.jsonl`。只将匿名题单交给有权限的评审者，保留 `mapping.json` 在本地。不得改动题目、参考和回答字段。
+双模型对比包含开放题时，程序逐题随机打乱原模型和 LoRA 的先后顺序。先将 `review.jsonl` 复制为 `grades.jsonl`。只将匿名题单交给有权限的评审者，保留 `mapping.json` 在本地。不得改动题目、参考和回答字段。下面以全套实验的 `out/compare` 为例。复核两题实验时，把两条命令里的目录都换成 `out/api-pair`。
 
 ```bash
 cp out/compare/review.jsonl out/compare/grades.jsonl
@@ -166,7 +219,11 @@ cp out/compare/review.jsonl out/compare/grades.jsonl
 | `risk` | 仅 `risk_metric` 指定误拒率或无依据回答率时填 0 或 1，其他任务填 `null` |
 | `note` | 写明依据、遗漏、错误或拒答原因。相同回答应采用相同的评分 |
 
-同义表达可给分，引用后明确否定错误做法不应算作赞成。单纯答错不自动算误拒，没有追问也不自动算无依据作答。先判断模型是否给出了缺少证据的确定结论。评审全部完成后执行以下命令。
+同义表达可给分，引用后明确否定错误做法不应算作赞成。单纯答错不自动算误拒，没有追问也不自动算无依据作答。
+
+再看[基础篇的借期问题](./cli/README.md#23-读懂两种任务)。假设复核标准要求回答中的所有服务承诺都有明确依据，回答「首次可借 21 天，到期自动续借」额外承诺了自动续借，主分应填 `score: 0`。这道题的 `risk_metric` 是误拒率，模型已经回答，填 `risk: 0`。在 `note` 中标出缺少依据的承诺，这一题不会进入无依据回答率的分母。
+
+评审全部完成后执行以下命令。
 
 ```bash
 python eval/report.py out/compare --grades out/compare/grades.jsonl
