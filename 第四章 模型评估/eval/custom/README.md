@@ -1,6 +1,6 @@
 # 基础实战 · 用 lm_eval 命令行分别评估两版 Qwen
 
-[第四章与环境准备](../../README.md#环境准备) · [内置基准命令](#5-选择内置基准) · [60 个自定义任务](./blueprint.csv) · [评分函数](./scoring.py) · [进阶实战 · Python API](../README.md)
+[第四章与环境准备](../../README.md#环境准备) · [CLI 参数详解](#cli-参数详解) · [内置基准命令](#5-选择内置基准) · [60 个自定义任务](./blueprint.csv) · [评分函数](./scoring.py) · [进阶实战 · Python API](../README.md)
 
 所有命令都从仓库的 `第四章 模型评估/` 目录执行。先准备环境和 Qwen3.5-2B 底座。评估微调模型还需要[同一底座训练的 LoRA](../../README.md#准备-lora-适配器)。
 
@@ -37,19 +37,63 @@ lm_eval --model hf-multimodal \
 
 两条命令的差别只有 `peft=out/adapter` 和结果目录。两次都用 `hf-multimodal` 加载完整的 Qwen3.5 架构。本章 LoRA 的目标层在 `model.language_model.layers` 下，直接挂到裁掉这层前缀的纯文本模型可能报 `NoMatchingPeftModuleError`。评测只输入文本，处理器仍会加载 `torchvision`。
 
-如果你已合并 LoRA，把 `pretrained` 指向合并后的模型目录，去掉 `peft`，避免重复挂载。使用 NVIDIA 显卡时两条命令都可以把 `--device cpu` 改成 `--device cuda:0`。默认示例使用 CPU 和 FP32，便于核对两种入口的输出。
+### CLI 参数详解
 
-### 参数与本地文件如何对应
+先看一组容易混淆的参数。假设用 `--tasks mmlu_abstract_algebra --num_fewshot 5 --limit 1 --batch_size 1` 评估抽象代数，模型会先看到 **5 道带答案的示范题**，然后只评 **1 道测试题**。这道题有 A、B、C、D 四个候选字母，框架分别计算它们的分数。`--batch_size` 影响推理时如何分批，最终准确率的分母仍为 1。
 
-| 参数 | 含义 |
-| --- | --- |
-| `--model`、`--model_args` | 指定框架后端、底座、可选适配器、计算精度和上下文长度。`enable_thinking=False` 关闭思考 |
-| `--include_path eval/custom` | 在此目录查找 YAML，路径相对当前工作目录 |
-| `--tasks qa_01 qa_30` | 选择 YAML 中注册的两个 `task`。也可以指定标签或分组 |
-| `--apply_chat_template` | 使用 Qwen 的聊天模板。系统指令取自[公开示例](../../dataset/demo.example.json)的 `system` 字段 |
-| `--gen_kwargs` | 把本章 Qwen 的对话结束符和文本结束符同时传给 `generate()`，让同一批次里的每条回答在各自结束时停止 |
-| `--num_fewshot 0`、`--seed 42` | 不加入示范，固定随机种子。生成题的贪心解码和停止词写在 YAML 中 |
-| `--log_samples`、`--output_path` | 在指定目录下保存框架汇总和逐题记录。每版模型使用独立目录 |
+以下说明对应本章使用的 `lm-evaluation-harness 0.4.13`。每行末尾的 `\` 表示下一行仍属于同一条命令。可以用 `lm_eval run --help` 查看本机版本支持的参数。
+
+#### 模型与权重
+
+| 参数 | 本章取值 | 作用 |
+| --- | --- | --- |
+| `--model` | `hf-multimodal` | 选择框架加载和调用模型的后端。本章用它加载完整的 Qwen3.5 架构，评测输入仍是文本 |
+| `--model_args` | `pretrained=models/Qwen3.5-2B,dtype=float32` | 把配置传给上面的后端。下表 6 项按需写在这个参数内，用英文逗号分隔 |
+
+| `--model_args` 子参数 | 本章取值 | 作用 |
+| --- | --- | --- |
+| `pretrained` | `models/Qwen3.5-2B` | 指向底座模型目录，包含权重、配置和分词器。原模型和未合并的 LoRA 使用同一底座 |
+| `peft` | `out/adapter` | 在底座上加载 LoRA 适配器。评估原模型时省略。权重已合并时也省略，并将 `pretrained` 指向合并后的目录 |
+| `dtype` | `float32` | 指定加载模型权重的数据类型。设备支持时可用 `bfloat16` 降低内存占用，前后两版保持一致 |
+| `softmax_dtype` | `float32` | 计算文本对数似然时，用 FP32 将模型输出的 logits 转成对数概率。模型用 BF16 时也可以保留这一设置 |
+| `enable_thinking` | `False` | 指定不启用思考模式。实际效果与后端和聊天模板有关。未套聊天模板的 MMLU 直接给候选字母打分 |
+| `max_length` | `4096` | 指定本次评测的序列长度上限，单位是词元。生成题还要为回答预留空间 |
+
+例如 [qa_30.yaml](./qa_30.yaml) 的 `max_gen_toks: 640` 限制最多生成 640 个词元。本章后端会给输入保留最多 `4096 − 640 = 3456` 个词元，系统指令、聊天模板和示范题都占用这部分空间。输入太长时，开头可能被截断。
+
+#### 任务选择与题量
+
+| 参数 | 本章取值 | 作用 |
+| --- | --- | --- |
+| `--tasks` | `qa_01 qa_30` 或 `mmlu ceval-valid xcopa_zh` | 选择要评估的任务、分组或标签。多个名称用空格分隔。可填单科 `mmlu_abstract_algebra`，也可填整组 `mmlu` |
+| `--include_path` | `eval/custom` | 额外查找自定义 YAML 的目录。实际数据文件由 YAML 中的 `dataset_kwargs.data_files` 指定。只跑内置基准时省略 |
+| `--num_fewshot` | `0` 或 `5` | 每道评测题前放几道带答案的示范题。`0` 表示不放，`5` 表示放 5 道。示范题来源和选取方式由任务配置决定 |
+| `--limit` | `1` 或 `0.1` | 试跑时限制每个子任务的评测题量。`1` 取 1 题，`0.1` 取 10% 并向上取整。正式全量评测时省略 |
+| `--seed` | `42` | 用同一个数设置 Python、NumPy、PyTorch 和示范题采样的随机种子。`first_n` 仍按顺序取前几题 |
+
+例如 `--tasks mmlu_abstract_algebra ceval-valid_computer_network --limit 0.1` 会取抽象代数的前 10 题和计算机网络的前 2 题。两个学科分别有 100 题和 19 题，框架会先按各自的题量计算 10%，再分别向上取整。
+
+**为什么有时改成 5-shot 没生效？** [MMLU 抽象代数](#mmlu-的任务层级)支持在命令行设置示范题数量。本章 60 个自定义任务的 YAML 都显式写了 `num_fewshot: 0`，这个版本的框架会保留该设置。若要给 [qa_01](./qa_01.yaml) 加入 5 道示范题，可在 `dataset_kwargs.data_files` 下增加 `dev`，指向另备的示范集，在顶层设置 `fewshot_split: dev`，删除固定的 `num_fewshot: 0`，再传入 `--num_fewshot 5`。
+
+#### 聊天模板与生成
+
+| 参数 | 本章取值 | 作用 |
+| --- | --- | --- |
+| `--apply_chat_template` | 直接写开关 | 按 Qwen 的聊天模板组织系统指令和用户问题。本章自定义问答开启，内置基准、固定续写和滚动文本省略 |
+| `--system_instruction` | `"你是青禾图书馆助手。…"` | 指定系统指令。命令中的完整文本取自 [demo.example.json](../../dataset/demo.example.json) 的 `system` 字段，两版模型使用同一段话 |
+| `--gen_kwargs` | `'eos_token_id=[248046,248044]'` | 给 `generate_until` 任务补充生成参数，同名设置覆盖 YAML 中的值。和选择题一起跑时，只影响生成题 |
+| `eos_token_id` | `[248046,248044]` | 写在 `--gen_kwargs` 内。生成遇到任一结束词元就停止。用单引号包住整个赋值，避免 shell 解释方括号 |
+
+本章的 `hf-multimodal` 后端调用处理器的聊天模板时，没有显式传入 `enable_thinking`。当前 Qwen 模板默认关闭思考。换用其他模板时，可在逐题文件的 `arguments` 中检查模型实际收到的文本。
+
+#### 运行设备与结果保存
+
+| 参数 | 本章取值 | 作用 |
+| --- | --- | --- |
+| `--device` | `cpu`、`cuda:0` 或 `mps` | 选择推理设备，分别对应 CPU、第一张可见的 NVIDIA 显卡和 Apple 的 MPS 后端 |
+| `--batch_size` | `1` | 每批处理的推理请求数。内存充足可尝试调大，内存不足就调小。本版本 `hf-multimodal` 使用正整数，不支持 `auto` |
+| `--output_path` | `out/cli/base` 或 `out/cli/lora` | 指定结果保存位置。本章按模型和评测范围分目录，`results_*.json` 保存各项汇总分数 |
+| `--log_samples` | 直接写开关 | 额外保存逐题的 `samples_*.jsonl`，可查提示词、候选分数或生成回答以及单题得分。开启时必须指定 `--output_path` |
 
 ### 为什么要指定两个结束符
 
@@ -59,7 +103,7 @@ lm_eval --model hf-multimodal \
 
 ## 3. 沿着一道题看评分
 
-运行后可以用下面的命令定位结果文件。
+运行后可以用下面的命令在两版模型的输出目录中查找结果。`find` 递归查找，`-type f` 只列出普通文件。
 
 ```bash
 find out/cli/base out/cli/lora -type f
@@ -162,7 +206,7 @@ lm_eval ls subtasks | grep -E '^[|] *(mmlu_abstract_algebra|ceval-valid_computer
 lm_eval validate --tasks mmlu,mmlu_stem,mmlu_abstract_algebra,ceval-valid,ceval-valid_computer_network,xcopa_zh
 ```
 
-前两行分别查分组和具体任务。去掉管道和 `grep` 可以浏览完整列表。最后一行只检查名称，数据能否加载需要实际试跑。`validate` 用逗号连接名称，运行评测时可用空格分隔。
+`lm_eval ls groups` 列出分组，`lm_eval ls subtasks` 列出具体任务。管道 `|` 把列表交给 `grep -E`，用扩展正则表达式筛选名称。去掉管道和后面的内容可以浏览完整列表。`lm_eval validate --tasks` 用逗号连接名称，只检查任务是否存在。运行评测时多个名称可以用空格分隔。
 
 | 想评估的范围 | 命令中的任务参数 | 评测内容 |
 | --- | --- | --- |
@@ -197,9 +241,11 @@ lm_eval --model hf-multimodal \
 
 ### 分别评估两版模型
 
+参数说明可直接跳到[模型与权重](#模型与权重)、[任务与题量](#任务选择与题量)或[设备与输出](#运行设备与结果保存)。
+
 下面两条命令同时选择三个基准。只想评 MMLU 时，两条命令都保留 `--tasks mmlu`，并为新实验另选输出目录。两版都使用 0-shot、相同的精度和随机种子。使用内置模板时省去 `--include_path`、聊天模板、业务系统提示和生成参数。
 
-全量评测在 CPU 上耗时较长。如果使用支持 BF16 的 Apple Silicon，可将两条命令的 `--device cpu` 改为 `--device mps`，把 `dtype=float32` 改为 `dtype=bfloat16`，保留 `softmax_dtype=float32`。
+全量评测在 CPU 上耗时较长。使用 NVIDIA 显卡时，两条命令都可以把 `--device cpu` 改成 `--device cuda:0`。使用支持 BF16 的 Apple Silicon 时，可将两条命令的 `--device cpu` 改为 `--device mps`，把 `dtype=float32` 改为 `dtype=bfloat16`，保留 `softmax_dtype=float32`。
 
 **原模型**
 

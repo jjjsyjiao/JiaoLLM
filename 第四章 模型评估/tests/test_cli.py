@@ -60,6 +60,20 @@ def tiny_model(folder):
 
 
 class CLITest(unittest.TestCase):
+    def test_guide_explains_cli_flags_and_nested_arguments(self):
+        guide = CUSTOM / "README.md"
+        used = set()
+        for args in readme_commands(guide).values():
+            used.update(arg for arg in args if arg.startswith("--"))
+            for flag in ("--model_args", "--gen_kwargs"):
+                if flag in args:
+                    value = args[args.index(flag) + 1]
+                    used.update(re.findall(r"(?:^|,)\s*(\w+)=", value))
+
+        # 从参数表的第一列取名称，避免把命令本身当作解释。
+        documented = set(re.findall(r"^\|\s*`([^`]+)`\s*\|", guide.read_text(encoding="utf-8"), re.M))
+        self.assertFalse(used - documented, f"CLI 参数表缺少 {sorted(used - documented)}")
+
     def test_cli_examples_use_both_qwen_stop_tokens(self):
         chapter = readme_commands(ROOT / "README.md")
         guide = readme_commands(CUSTOM / "README.md")

@@ -77,6 +77,8 @@ python trainer/train_lora.py --data dataset/example.jsonl
 
 ## 基础实战（CLI 命令行）
 
+第一次使用 `lm_eval` 时，可以对照[CLI 参数详解](./eval/custom/README.md#cli-参数详解)阅读下面的命令。
+
 先跑两道公开题。一道是[专业术语识别](./eval/custom/qa_01.jsonl)，比较四个候选字母的条件对数似然。另一道是[已知问题](./eval/custom/qa_30.jsonl)，让模型生成回答，再调用[自定义评分函数](./eval/custom/scoring.py)。
 
 ### 原模型
@@ -103,15 +105,21 @@ lm_eval --model hf-multimodal \
   --log_samples --output_path out/cli/lora
 ```
 
-两次使用相同后端、题目、聊天模板和解码参数。第二次通过 `peft=out/adapter` 加载本章的 LoRA。结果分别保存在 `out/cli/base/` 和 `out/cli/lora/` 下。打开模型子目录，查看 `results_*.json` 和 `samples_*.jsonl`。
+### 怎么读这两条命令
 
-`--gen_kwargs` 同时指定这版 Qwen 的对话结束符和文本结束符，避免批量推理时继续生成下一轮用户提问。换用其他模型时，请先核对分词器中的两个编号。
+| 要看什么 | 命令中的参数 |
+| --- | --- |
+| [评估哪版模型](./eval/custom/README.md#模型与权重) | `--model` 选择加载后端。`--model_args` 中的 `pretrained` 指定同一个底座，微调模型额外加 `peft=out/adapter` |
+| [评哪些题](./eval/custom/README.md#任务选择与题量) | `--include_path` 指向自定义 YAML 目录，`--tasks` 选择任务。`--num_fewshot 0` 表示不加示范题。若要每个子任务只试跑一题，可额外加 `--limit 1` |
+| [怎样构造输入和生成回答](./eval/custom/README.md#聊天模板与生成) | `--apply_chat_template` 套用聊天模板，`--system_instruction` 提供系统指令。`--gen_kwargs` 给生成题指定两个结束符 |
+| [怎样运行](./eval/custom/README.md#运行设备与结果保存) | `--device cpu` 在 CPU 上运行，`--batch_size 1` 每批处理一个推理请求，`--seed 42` 固定随机种子 |
+| [去哪里看分数](./eval/custom/README.md#3-沿着一道题看评分) | `--output_path` 指定结果目录，`results_*.json` 保存汇总。加上 `--log_samples` 还会保存 `samples_*.jsonl` 逐题记录 |
 
-[基础篇](./eval/custom/README.md)讲解每个参数、单题评分和全量命令。`ch4_qa` 选中 55 个问答任务，`ch4_text` 选中 5 个文本诊断任务。后者需要去掉聊天模板和系统指令。
+两版模型的结果分别保存在 `out/cli/base/` 和 `out/cli/lora/` 下。扩展到[全部自定义任务](./eval/custom/README.md#4-扩展到全部-60-个自定义任务)时，`ch4_qa` 选中 55 个问答任务，`ch4_text` 选中 5 个文本诊断任务。后者需要去掉聊天模板和系统指令。
 
 ### 用内置基准评估通用能力
 
-用 `--tasks mmlu ceval-valid xcopa_zh` 同时选择 MMLU、C-Eval 和 XCOPA 中文版。首次运行时，原生 CLI 通过 Hugging Face Datasets 获取公开数据。两版模型都使用内置模板和 0-shot，省去自定义目录、聊天模板及业务系统指令。
+用 `--tasks mmlu ceval-valid xcopa_zh` 同时选择 MMLU、C-Eval 和 XCOPA 中文版。首次运行时，原生 CLI 通过 Hugging Face Datasets 获取公开数据。两版模型都使用内置模板和 0-shot，可以省去 `--include_path`、`--apply_chat_template`、`--system_instruction` 和 `--gen_kwargs`。
 
 沿用文章中的 [MMLU 示例](./eval/custom/README.md#mmlu-的任务层级)，只需替换下面两条命令中的 `--tasks` 参数。`--tasks mmlu` 评估全部 57 个学科，`--tasks mmlu_stem` 只评 STEM 分组，`--tasks mmlu_abstract_algebra` 只评抽象代数。首次练习建议先看[三题试跑命令](./eval/custom/README.md#先用原模型试跑三题)。
 
