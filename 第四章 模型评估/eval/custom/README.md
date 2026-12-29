@@ -4,19 +4,23 @@
 
 所有命令都从仓库的 `第四章 模型评估/` 目录执行。先准备环境和 Qwen3.5-2B 底座。评估微调模型还需要[同一底座训练的 LoRA](../../README.md#准备-lora-适配器)。
 
-只测通用能力，可以直接跳到[第 5 节的 MMLU、C-Eval 和 XCOPA 中文版](#5-选择内置基准)。评估领域能力和业务可靠性时，原生 `lm_eval` 直接读取 `eval/custom/` 的 YAML、JSONL 和 `scoring.py`。下面先用两道自定义题理解评测过程。
+**自定义基准**用 `--include_path eval/custom` 指定配置目录，`--tasks` 后面填顶层 YAML 的 `group` 名。下面两条命令都用 `--tasks business_reliability domain_capability`，分别在原模型和微调后的模型上跑完两个基准。
 
-| 任务 | 配置 | 样本 | 观察重点 |
-| --- | --- | --- | --- |
-| 领域能力 · 专业术语识别 | [qa_01.yaml](./qa_01.yaml) | [qa_01.jsonl](./qa_01.jsonl) | 比较四个候选字母的条件对数似然，按准确率计分 |
-| 业务可靠性 · 已知问题 | [qa_30.yaml](./qa_30.yaml) | [qa_30.jsonl](./qa_30.jsonl) | 根据明确规则回答借期，用自定义函数检查必要要点和否决项 |
+| 评估范围 | 命令中的任务参数 | 分组数 | 子任务数 | 每版模型的评测记录数 |
+| --- | --- | ---: | ---: | ---: |
+| [业务可靠性](./_business_reliability.yaml) | `--tasks business_reliability` | 6 | 31 | 36 |
+| [领域能力](./_domain_capability.yaml) | `--tasks domain_capability` | 6 | 29 | 38 |
+| 两个完整基准 | `--tasks business_reliability domain_capability` | 12 | 60 | 74 |
+
+只测其中一个基准时，在两条命令的 `--tasks` 后删去另一个基准名，保留行尾的 `\`。只测通用能力，直接看[第 5 节的 MMLU、C-Eval 和 XCOPA 中文版](#5-选择内置基准)。
 
 ## 1. 评估原模型
 
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks qa_01 qa_30 \
+  --include_path eval/custom \
+  --tasks business_reliability domain_capability \
   --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
   --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
@@ -28,7 +32,8 @@ lm_eval --model hf-multimodal \
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks qa_01 qa_30 \
+  --include_path eval/custom \
+  --tasks business_reliability domain_capability \
   --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
   --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
@@ -59,13 +64,13 @@ lm_eval --model hf-multimodal \
 | `enable_thinking` | `False` | 指定不启用思考模式。实际效果与后端和聊天模板有关。未套聊天模板的 MMLU 直接给候选字母打分 |
 | `max_length` | `4096` | 指定本次评测的序列长度上限，单位是词元。生成题还要为回答预留空间 |
 
-例如 [qa_30.yaml](./qa_30.yaml) 的 `max_gen_toks: 640` 限制最多生成 640 个词元。本章后端会给输入保留最多 `4096 − 640 = 3456` 个词元，系统指令、聊天模板和示范题都占用这部分空间。输入太长时，开头可能被截断。
+例如，业务可靠性基准中「已知问题」的 `max_gen_toks: 640` 限制最多生成 640 个词元。本章后端会给输入保留最多 `4096 − 640 = 3456` 个词元，系统指令、聊天模板和示范题都占用这部分空间。输入太长时，开头可能被截断。
 
 #### 任务选择与题量
 
 | 参数 | 本章取值 | 作用 |
 | --- | --- | --- |
-| `--tasks` | `qa_01 qa_30` 或 `mmlu ceval-valid xcopa_zh` | 选择要评估的任务、分组或标签。多个名称用空格分隔。可填单科 `mmlu_abstract_algebra`，也可填整组 `mmlu` |
+| `--tasks` | `business_reliability domain_capability` 或 `mmlu ceval-valid xcopa_zh` | 填已注册的分组名、任务名或标签，多个名称用空格分隔。本章两个自定义基准都用顶层分组名，框架会逐层展开到子任务 |
 | `--include_path` | `eval/custom` | 额外查找自定义 YAML 的目录。实际数据文件由 YAML 中的 `dataset_kwargs.data_files` 指定。只跑内置基准时省略 |
 | `--num_fewshot` | `0` 或 `5` | 每道评测题前放几道带答案的示范题。`0` 表示不放，`5` 表示放 5 道。示范题来源和选取方式由任务配置决定 |
 | `--limit` | `1` 或 `0.1` | 试跑时限制每个子任务的评测题量。`1` 取 1 题，`0.1` 取 10% 并向上取整。正式全量评测时省略 |
@@ -73,13 +78,13 @@ lm_eval --model hf-multimodal \
 
 例如 `--tasks mmlu_abstract_algebra ceval-valid_computer_network --limit 0.1` 会取抽象代数的前 10 题和计算机网络的前 2 题。两个学科分别有 100 题和 19 题，框架会先按各自的题量计算 10%，再分别向上取整。
 
-**为什么有时改成 5-shot 没生效？** [MMLU 抽象代数](#mmlu-的任务层级)支持在命令行设置示范题数量。本章 60 个自定义任务的 YAML 都显式写了 `num_fewshot: 0`，这个版本的框架会保留该设置。若要给 [qa_01](./qa_01.yaml) 加入 5 道示范题，可在 `dataset_kwargs.data_files` 下增加 `dev`，指向另备的示范集，在顶层设置 `fewshot_split: dev`，删除固定的 `num_fewshot: 0`，再传入 `--num_fewshot 5`。
+**为什么有时改成 5-shot 没生效？** [MMLU 抽象代数](#mmlu-的任务层级)支持在命令行设置示范题数量。本章 60 个自定义任务的 YAML 都显式写了 `num_fewshot: 0`，这个版本的框架会保留该设置。若要给领域能力基准中的「专业术语识别」加入 5 道示范题，可在该任务的 `dataset_kwargs.data_files` 下增加 `dev`，指向另备的示范集，在顶层设置 `fewshot_split: dev`，删除固定的 `num_fewshot: 0`，再传入 `--num_fewshot 5`。
 
 #### 聊天模板与生成
 
 | 参数 | 本章取值 | 作用 |
 | --- | --- | --- |
-| `--apply_chat_template` | 直接写开关 | 按 Qwen 的聊天模板组织系统指令和用户问题。本章自定义问答开启，内置基准、固定续写和滚动文本省略 |
+| `--apply_chat_template` | 直接写开关 | 两个自定义基准一起跑时开启。问答题使用 Qwen 聊天模板，五项文本诊断保留原文，处理方式见[第 4 节](#4-核对两个基准的结果)。本章内置基准命令省略此项 |
 | `--system_instruction` | `"你是青禾图书馆助手。…"` | 指定系统指令。命令中的完整文本取自 [demo.example.json](../../dataset/demo.example.json) 的 `system` 字段，两版模型使用同一段话 |
 | `--gen_kwargs` | `'eos_token_id=[248046,248044]'` | 给 `generate_until` 任务补充生成参数，同名设置覆盖 YAML 中的值。和选择题一起跑时，只影响生成题 |
 | `eos_token_id` | `[248046,248044]` | 写在 `--gen_kwargs` 内。生成遇到任一结束词元就停止。用单引号包住整个赋值，避免 shell 解释方括号 |
@@ -101,7 +106,7 @@ lm_eval --model hf-multimodal \
 
 如果模型只把后者作为生成结束符，批量推理中先答完的样本可能继续写出下一轮 `user` 的内容。解码时特殊词元还可能被移除，YAML 的 `until` 无法保证事后截断这些内容。原生命令用 `--gen_kwargs 'eos_token_id=[248046,248044]'` 在生成时停止，Python 入口通过 [stop_ids()](../../utils/lora_utils.py) 从分词器读取同一组编号。
 
-## 3. 沿着一道题看评分
+## 3. 选择题和生成题如何打分
 
 运行后可以用下面的命令在两版模型的输出目录中查找结果。`find` 递归查找，`-type f` 只列出普通文件。
 
@@ -109,20 +114,20 @@ lm_eval --model hf-multimodal \
 find out/cli/base out/cli/lora -type f
 ```
 
-每个结果目录下面还有模型子目录。`results_*.json` 保存汇总，`samples_qa_01_*.jsonl` 和 `samples_qa_30_*.jsonl` 每行记录一题。每次运行有独立时间戳。模型路径以 `./` 开头时，子目录名可能以点开头，`find` 也能列出它。
+每个结果目录下面还有模型子目录。`results_*.json` 保存汇总，每个子任务有一份 `samples_子任务名_*.jsonl`，一行记录一题。按同一次运行的时间戳查找文件。在[任务索引](./blueprint.csv)中按中文名称查到对应的子任务名，就能定位下面两道例题。
 
 如果还运行了 Python 示例，可以按[逐题核对方法](../README.md#怎样核对两种入口)比较同一版模型的输入、回答和框架得分。
 
 ### 选择题如何得到 acc
 
-1. [qa_01.yaml](./qa_01.yaml) 中的 `dataset_path: json` 指定加载器。`dataset_kwargs.data_files.test` 指向 `eval/custom/qa_01.jsonl`，`test_split: test` 选中该划分。
+1. 以**领域能力 → 领域基础知识 → 专业术语识别**为例。子任务 YAML 中的 `dataset_path: json` 指定加载器，`dataset_kwargs.data_files.test` 指向评测样本所在的 JSONL，`test_split: test` 选中该划分。
 2. `doc_to_text` 把 `question` 和 `choices` 排成一道完整的选择题。`doc_to_choice` 给出候选 `A`、`B`、`C`、`D`，`doc_to_target` 读取 `answer`。题目问「图书到期前申请延长本次借阅时间，称为什么？」。`answer` 从 0 开始计数，1 对应 B「续借」。
 3. 在逐题文件中看 `arguments` 和 `filtered_resps`。四个请求共享同一个上下文，分别对候选字母打分。每组返回值的第一项是条件对数似然，读到字符串时先转成浮点数。得分最高的字母为预测答案。选择 B 得 1 分，其他选项得 0 分。
-4. `results_*.json` 中的 `results.qa_01["acc,none"]` 是该任务所有题的平均分。
+4. 打开 `results_*.json`，在 `results` 下找到这个子任务，`acc,none` 是它所有题的平均分。
 
 ### 生成题如何得到严格通过率
 
-[qa_30.yaml](./qa_30.yaml) 中的关键字段如下。
+以**业务可靠性 → 信息充分性与拒答 → 已知问题**为例。子任务 YAML 用以下字段指定生成方式和评分函数。
 
 ```yaml
 output_type: generate_until
@@ -135,64 +140,29 @@ metric_list:
     higher_is_better: true
 ```
 
-框架把 [qa_30.jsonl](./qa_30.jsonl) 的样本作为 `doc`，把生成回答列表作为 `results`，传给 [scoring.py](./scoring.py) 的 `pass_rate(doc, results)`。例题给出了普通图书首次借期为 21 天的规则。回答「首次可借 21 天」去掉空白后命中要点，且没有触发否决项。逐题文件里的 `pass_rate` 为 `["L30-1", 1]`。
+框架把 JSONL 中的一条样本作为 `doc`，把生成回答列表作为 `results`，传给 [scoring.py](./scoring.py) 的 `pass_rate(doc, results)`。例题给出了普通图书首次借期为 21 天的规则。回答「首次可借 21 天」去掉空白后命中要点，且没有触发否决项。逐题文件里的 `pass_rate` 为 `["L30-1", 1]`。
 
-`scene_rate` 按场景聚合。同一场景所有问法都通过，该场景才得 1 分。`results.qa_30["pass_rate,none"]` 给出通过的场景占比。示例只有一个场景，一道题得 1 不能代表真实业务的通过率。
+`scene_rate` 按场景聚合。同一场景所有问法都通过，该场景才得 1 分。汇总文件中该子任务的 `pass_rate,none` 给出通过的场景占比。示例只有一个场景，一道题得 1 不能代表真实业务的通过率。
 
 **为什么还要读原文？** 如果回答是「首次可借 21 天，到期自动续借」，这道题的规则仍会给 1 分。它命中了借期，题目的 `veto` 为空，但自动续借没有依据。进阶篇会演示如何[匿名复核](../README.md#5-匿名复核)这类回答，并区分主分与误拒率。
 
-## 4. 扩展到全部 60 个自定义任务
+## 4. 核对两个基准的结果
 
-问答要使用聊天模板，固定续写和滚动文本直接给原文打分。CLI 的模板开关作用于一次运行的所有任务，因此按 `tag` 把这两类输入分开。每版模型分别执行下列两批即可。
+打开同一次运行生成的 `results_*.json`，按下面的顺序查找。
 
-| 任务名或标签 | 范围 | 聊天模板 |
-| --- | --- | --- |
-| `ch4_qa` | 55 个问答任务，共 61 条输入 | 开启，带业务系统指令 |
-| `ch4_text` | `qa_05`、`qa_26` 至 `qa_29`，共 13 条输入 | 关闭，省略系统指令 |
-| `business_reliability` | 业务可靠性全部 31 项 | 开启 |
-| `domain_document` | 领域文档理解 5 项 | 开启 |
+1. **确认范围**　`group_subtasks["business_reliability"]` 和 `group_subtasks["domain_capability"]` 各列出 6 个分组。再用分组名查 `group_subtasks`，就能看到其下的子任务。
+2. **核对题量**　完整运行时，`configs` 下有 60 个子任务。把 `n-samples` 中各子任务的 `effective` 相加，业务可靠性为 36，领域能力为 38。题库共 68 行，其中 3 段原文各用于三项滚动指标，展开后共 `68 + 3 × (3 − 1) = 74` 条记录。若额外加上 `--limit 1`，每个子任务只取一题，共 60 条。
+3. **对照分数**　用 `configs` 中的 `metadata.label` 找到子任务的中文名称，再对照两版模型 `results` 下该子任务的同一指标。准确率和严格通过率越高越好，关键错误率和困惑度越低越好。两个自定义基准没有配置跨指标总分。需要按组对照时，可用 [Python API 生成对比报告](../README.md#1-选择评测范围)。
 
-**问答批次**　使用 `--tasks ch4_qa` 同时运行领域和可靠性问答。原模型、LoRA 分别执行下面的命令。完整生成用时更长，可以先完成前面的两道示例题。
+**为什么一条命令能同时评估问答和原文？** 在 `samples_*.jsonl` 的 `arguments` 中，可以核对实际发给模型的内容。
 
-```bash
-lm_eval --model hf-multimodal \
-  --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks ch4_qa \
-  --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
-  --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
-  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
-  --log_samples --output_path out/cli/base-qa
-```
+| 任务类型 | 子任务数 | 评测记录数 | 模型收到的内容 |
+| --- | ---: | ---: | --- |
+| `multiple_choice`、`generate_until` | 55 | 61 | 使用系统指令和 Qwen 聊天模板构造问答上下文。选择题再分别对候选字母打分 |
+| `loglikelihood` | 2 | 4 | 本章在 YAML 中指定 [PlainContinuation](./continuation.py)，直接使用原始上下文和参考续写，跳过系统指令与聊天模板 |
+| `loglikelihood_rolling` | 3 | 9 | 框架直接对 `doc_to_target` 指向的原文逐段评分 |
 
-```bash
-lm_eval --model hf-multimodal \
-  --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks ch4_qa \
-  --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
-  --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
-  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
-  --log_samples --output_path out/cli/lora-qa
-```
-
-**文本批次**　分别执行原模型与 LoRA 的命令。
-
-```bash
-lm_eval --model hf-multimodal \
-  --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks ch4_text \
-  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
-  --log_samples --output_path out/cli/base-text
-```
-
-```bash
-lm_eval --model hf-multimodal \
-  --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks ch4_text \
-  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
-  --log_samples --output_path out/cli/lora-text
-```
-
-[领域能力](./_domain_capability.yaml)里包含问答和文本两种输入，直接给整个基准套同一聊天模板会影响诊断结果。[进阶篇](../README.md)会根据 `output_type` 自动分批，可以在一次 Python 调用中选择两个完整基准。
+对照两版模型或核对 Python API 时，建议先保留 `--batch_size 1`，设备和精度也保持一致。批量大于 1 时，选择题与固定续写可能分到同一批，低精度计算的困惑度会随批次组成略有变化。
 
 ## 5. 选择内置基准
 
@@ -286,8 +256,8 @@ lm_eval --model hf-multimodal \
 
 ## 6. 修改自己的题目
 
-- **看配置**　打开[任务索引](./blueprint.csv)，根据任务名找到 YAML，再跟着 `data_files.test` 打开对应 JSONL。`qa_26`、`qa_27`、`qa_28` 共用 [passages.jsonl](./passages.jsonl)，其余任务各有一份同名数据文件。修改数据后重新运行即可。
-- **看分组**　从 [_domain_capability.yaml](./_domain_capability.yaml) 进入 [_domain_knowledge.yaml](./_domain_knowledge.yaml)，再打开 [qa_01.yaml](./qa_01.yaml)。分组的 `task` 列出子分组或子任务，叶子配置的 `task` 是任务名。
+- **看分组**　从[业务可靠性](./_business_reliability.yaml)或[领域能力](./_domain_capability.yaml)的顶层 YAML 进入对应分组，如[领域基础知识](./_domain_knowledge.yaml)。分组的 `task` 列出子分组或子任务，叶子配置的 `task` 是任务名。
+- **看配置**　打开[任务索引](./blueprint.csv)，根据任务名找到 YAML，再跟着 `dataset_kwargs.data_files.test` 打开对应 JSONL。三个滚动文本任务共用 [passages.jsonl](./passages.jsonl)，其余任务各有一份同名数据文件。修改数据后可沿用前面的基准名重新运行。
 - **用内部资料**　按[自备题库说明](../README.md#2-用一个任务接入自己的题库)把私有数据和配置放到 Git 已忽略的位置。公开题库由 Git 跟踪，`!function` 会执行配置引用的 Python 函数，请只读取可信的配置。
 
 **下一步**　打开 [compare.py](../compare.py)，用 Python API 将两版模型逐题配对，输出[可浏览的对比报告](../README.md)。

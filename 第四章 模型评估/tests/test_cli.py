@@ -74,22 +74,26 @@ class CLITest(unittest.TestCase):
         documented = set(re.findall(r"^\|\s*`([^`]+)`\s*\|", guide.read_text(encoding="utf-8"), re.M))
         self.assertFalse(used - documented, f"CLI 参数表缺少 {sorted(used - documented)}")
 
-    def test_cli_examples_use_both_qwen_stop_tokens(self):
+    def test_cli_examples_run_both_benchmarks_with_qwen_stop_tokens(self):
         chapter = readme_commands(ROOT / "README.md")
         guide = readme_commands(CUSTOM / "README.md")
+        paths = {"out/cli/base", "out/cli/lora"}
+        for commands in (chapter, guide):
+            self.assertEqual({p for p, args in commands.items() if "--include_path" in args}, paths)
         for mode in ("base", "lora"):
             path = f"out/cli/{mode}"
             self.assertEqual(chapter[path], guide[path])
-        custom = [args for args in guide.values() if "--include_path" in args]
-        self.assertEqual(len(custom), 6)
-        for args in custom:
-            if "ch4_text" in args:
-                self.assertNotIn("--apply_chat_template", args)
-                self.assertNotIn("--gen_kwargs", args)
-            else:
-                self.assertIn("--apply_chat_template", args)
-                self.assertIn("--gen_kwargs", args)
-                self.assertEqual(args[args.index("--gen_kwargs") + 1], "eos_token_id=[248046,248044]")
+            args = guide[path]
+            start = args.index("--tasks") + 1
+            stop = next(i for i in range(start, len(args)) if args[i].startswith("--"))
+            self.assertEqual(args[start:stop], ["business_reliability", "domain_capability"])
+            self.assertEqual(args[args.index("--include_path") + 1], "eval/custom")
+            model_args = args[args.index("--model_args") + 1].split(",")
+            self.assertEqual("peft=out/adapter" in model_args, mode == "lora")
+            self.assertNotIn("--limit", args)
+            self.assertIn("--apply_chat_template", args)
+            self.assertIn("--system_instruction", args)
+            self.assertEqual(args[args.index("--gen_kwargs") + 1], "eos_token_id=[248046,248044]")
 
     def test_builtin_examples_select_native_tasks_without_business_prompts(self):
         from lm_eval.tasks import TaskManager
@@ -140,7 +144,7 @@ class CLITest(unittest.TestCase):
         self.assertEqual(len({d["id"] for d in docs}), 68)
         self.assertEqual(len(datasets), 58)
 
-    def evaluate(self, tag, chat):
+    def evaluate(self, *tasks, chat):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
@@ -155,7 +159,7 @@ class CLITest(unittest.TestCase):
             f"pretrained={model}",
             "dtype=float32",
             "--tasks",
-            tag,
+            *tasks,
             "--include_path",
             "eval/custom",
             "--device",
@@ -193,15 +197,38 @@ class CLITest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout[-2500:])
         (summary,) = out.rglob("results_*.json")
-        scores = json.loads(summary.read_text(encoding="utf-8"))["results"]
+        report = json.loads(summary.read_text(encoding="utf-8"))
         logs = {}
-        for task in scores:
+        for task in report["configs"]:
             (path,) = out.rglob(f"samples_{task}_*.jsonl")
             logs[task] = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        return scores, logs
+        return report, logs
+
+    def test_native_benchmarks_keep_text_plain_and_qa_in_chat(self):
+        report, logs = self.evaluate("business_reliability", "domain_capability", chat=True)
+        groups = report["group_subtasks"]
+        for name, count, inputs in (("business_reliability", 31, 36), ("domain_capability", 29, 38)):
+            self.assertEqual(len(groups[name]), 6)
+            tasks = [t for group in groups[name] for t in groups[group]]
+            self.assertEqual(len(set(tasks)), count)
+            self.assertEqual(sum(len(logs[t]) for t in tasks), inputs)
+        self.assertEqual(len(logs), 60)
+        for name, samples in logs.items():
+            kind = report["configs"][name]["output_type"]
+            for sample in samples:
+                doc = sample["doc"]
+                for args in sample["arguments"].values():
+                    if kind == "loglikelihood":
+                        self.assertEqual(list(args.values()), [doc["question"], doc["continuation"]])
+                    elif kind == "loglikelihood_rolling":
+                        self.assertEqual(list(args.values()), [doc["text"]])
+                    else:
+                        self.assertTrue(args["arg_0"].startswith("system|你是青禾图书馆助手。user|"))
+                        self.assertTrue(args["arg_0"].endswith("assistant|"))
 
     def test_native_qa_uses_chat_and_custom_scoring(self):
-        scores, logs = self.evaluate("ch4_qa", True)
+        report, logs = self.evaluate("ch4_qa", chat=True)
+        scores = report["results"]
         self.assertEqual(len(scores), 55)
         self.assertEqual(sum(map(len, logs.values())), 61)
         self.assertIn("acc,none", scores["qa_01"])
@@ -216,7 +243,8 @@ class CLITest(unittest.TestCase):
         self.assertNotIn("首次可借 21 天。", prompt)
 
     def test_native_text_has_no_chat_template(self):
-        scores, logs = self.evaluate("ch4_text", False)
+        report, logs = self.evaluate("ch4_text", chat=False)
+        scores = report["results"]
         self.assertEqual(set(scores), {"qa_05", "qa_26", "qa_27", "qa_28", "qa_29"})
         self.assertEqual(sum(map(len, logs.values())), 13)
         self.assertIn("token_perplexity,none", scores["qa_28"])

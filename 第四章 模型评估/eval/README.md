@@ -77,6 +77,8 @@ evaluated = evaluator.evaluate(
 
 ### 怎样核对两种入口
 
+基础篇的 CLI 命令会跑完 `business_reliability` 和 `domain_capability`。默认的 Python 示例只跑两道题，核对全部 60 个子任务时请用[第 1 节的完整配置](#1-选择评测范围)。
+
 先按任务名和样本 `id` 配对。在 CLI 的 `samples_*.jsonl` 和 API 的 `base.jsonl`、`lora.jsonl` 中核对 `prompt_hash`，再比较选择题的候选得分或生成题的回答。最后比较原生 `results_*.json` 的任务分数与 API 的 `framework_score`。复核后的分数另行保存。
 
 核对生成题时保留两份原文。若字符串不同，可以再比较去掉首尾空白后的文本，区分末尾多一个换行和回答内容变化。本章的 `scoring.details()` 会在匹配规则前去除空白。对格式有严格要求的业务，应直接比较原文。
@@ -135,7 +137,7 @@ report_path = evaluate_models(Config(
 {"id":"my-001","question":"读者延长本次借期的操作叫什么？","choices":["归还","续借","挂失","注销"],"answer":1}
 ```
 
-3. 原生命令行可以直接使用 `--include_path private/custom --tasks qa_01`。在进阶篇，将 `custom_dir` 和 `tasks` 指向同一个目录和任务即可。
+3. 在 Python 配置中，用 `custom_dir` 指向私有目录，用 `tasks` 选择这道题所属的任务。
 
 ```python
 from eval.files import ROOT

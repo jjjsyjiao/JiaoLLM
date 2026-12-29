@@ -1,4 +1,5 @@
 task: qa_29
+class: !function continuation.PlainContinuation
 tag: ch4_text
 dataset_path: json
 dataset_kwargs:

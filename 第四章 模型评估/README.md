@@ -6,7 +6,7 @@
 
 | 实战 | 从哪里开始 | 得到什么 |
 | --- | --- | --- |
-| [基础实战 · CLI 命令行](#基础实战cli-命令行) | 用 `lm_eval` 选择[内置基准](#用内置基准评估通用能力)或自定义任务，分别评估底座和 LoRA | 两份框架评分和逐题记录 |
+| [基础实战 · CLI 命令行](#基础实战cli-命令行) | 用 `lm_eval` 选择[内置基准](#用内置基准评估通用能力)或两个自定义基准，分别评估底座和 LoRA | 两份框架评分和逐题记录 |
 | [进阶实战 · Python API](#进阶实战python-api) | 打开 [eval/compare.py](./eval/compare.py)，在代码里选择模型与任务 | 自动配对的 HTML 对比报告、分组指标和匿名复核题单 |
 
 两种方式独立运行。评估自定义任务时，两者直接读取 [eval/custom/](./eval/custom/) 下的同一套配置和样本，评测前无需生成或导出。通用能力评估使用框架内置任务。
@@ -17,13 +17,9 @@ eval/
 │   ├── _domain_capability.yaml       领域能力基准
 │   ├── _business_reliability.yaml    业务可靠性基准
 │   ├── _domain_knowledge.yaml        领域基础知识分组
-│   ├── …                             其他分组
-│   ├── qa_01.yaml                    专业术语识别的配置
-│   ├── qa_01.jsonl                   该任务的样本
-│   ├── qa_30.yaml                    已知问题的配置
-│   ├── qa_30.jsonl                   该任务的样本
-│   ├── …                             其余任务配置和数据
+│   ├── …                             其余分组、60 个子任务的 YAML 和配套 JSONL
 │   ├── passages.jsonl                三个滚动文本任务共用的段落
+│   ├── continuation.py               让固定续写保留原始上下文
 │   ├── scoring.py                    自定义单题评分和场景聚合
 │   └── blueprint.csv                 任务、分组、数据文件及指标索引
 ├── compare.py                        进阶实战的 Python 入口
@@ -79,14 +75,15 @@ python trainer/train_lora.py --data dataset/example.jsonl
 
 第一次使用 `lm_eval` 时，可以对照[CLI 参数详解](./eval/custom/README.md#cli-参数详解)阅读下面的命令。
 
-先跑两道公开题。一道是[专业术语识别](./eval/custom/qa_01.jsonl)，比较四个候选字母的条件对数似然。另一道是[已知问题](./eval/custom/qa_30.jsonl)，让模型生成回答，再调用[自定义评分函数](./eval/custom/scoring.py)。
+下面两条命令分别评估原模型和微调后的模型，每条都跑完两个自定义基准。`--tasks business_reliability domain_capability` 会展开[业务可靠性](./eval/custom/_business_reliability.yaml)的 31 个子任务和[领域能力](./eval/custom/_domain_capability.yaml)的 29 个子任务。只测其中一个基准时，保留对应的名称即可。
 
 ### 原模型
 
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks qa_01 qa_30 \
+  --include_path eval/custom \
+  --tasks business_reliability domain_capability \
   --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
   --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
@@ -98,7 +95,8 @@ lm_eval --model hf-multimodal \
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --include_path eval/custom --tasks qa_01 qa_30 \
+  --include_path eval/custom \
+  --tasks business_reliability domain_capability \
   --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
   --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
@@ -110,12 +108,12 @@ lm_eval --model hf-multimodal \
 | 要看什么 | 命令中的参数 |
 | --- | --- |
 | [评估哪版模型](./eval/custom/README.md#模型与权重) | `--model` 选择加载后端。`--model_args` 中的 `pretrained` 指定同一个底座，微调模型额外加 `peft=out/adapter` |
-| [评哪些题](./eval/custom/README.md#任务选择与题量) | `--include_path` 指向自定义 YAML 目录，`--tasks` 选择任务。`--num_fewshot 0` 表示不加示范题。若要每个子任务只试跑一题，可额外加 `--limit 1` |
+| [评哪些题](./eval/custom/README.md#任务选择与题量) | `--include_path` 指向自定义 YAML 目录，`--tasks` 填两个顶层分组名。`--num_fewshot 0` 表示不加示范题。若要每个子任务只试跑一题，可额外加 `--limit 1` |
 | [怎样构造输入和生成回答](./eval/custom/README.md#聊天模板与生成) | `--apply_chat_template` 套用聊天模板，`--system_instruction` 提供系统指令。`--gen_kwargs` 给生成题指定两个结束符 |
 | [怎样运行](./eval/custom/README.md#运行设备与结果保存) | `--device cpu` 在 CPU 上运行，`--batch_size 1` 每批处理一个推理请求，`--seed 42` 固定随机种子 |
-| [去哪里看分数](./eval/custom/README.md#3-沿着一道题看评分) | `--output_path` 指定结果目录，`results_*.json` 保存汇总。加上 `--log_samples` 还会保存 `samples_*.jsonl` 逐题记录 |
+| [去哪里看分数](./eval/custom/README.md#3-选择题和生成题如何打分) | `--output_path` 指定结果目录，`results_*.json` 保存汇总。加上 `--log_samples` 还会保存 `samples_*.jsonl` 逐题记录 |
 
-两版模型的结果分别保存在 `out/cli/base/` 和 `out/cli/lora/` 下。扩展到[全部自定义任务](./eval/custom/README.md#4-扩展到全部-60-个自定义任务)时，`ch4_qa` 选中 55 个问答任务，`ch4_text` 选中 5 个文本诊断任务。后者需要去掉聊天模板和系统指令。
+两版模型的结果分别保存在 `out/cli/base/` 和 `out/cli/lora/` 下。每版共 60 个子任务、74 条评测记录。55 个问答任务使用聊天模板，5 个文本诊断任务直接对原文评分。详见[如何核对两个基准的结果](./eval/custom/README.md#4-核对两个基准的结果)。
 
 ### 用内置基准评估通用能力
 
@@ -147,7 +145,7 @@ lm_eval --model hf-multimodal \
 
 ## 进阶实战（Python API）
 
-打开 [eval/compare.py](./eval/compare.py)。默认使用相同的两道题，直接通过 Python API 顺序加载原模型和 LoRA，调用 `evaluator.evaluate()`，最后写出对比报告。可以在 IDE 里运行文件，也可以在第四章根目录执行下面的命令。无需先运行 CLI。
+打开 [eval/compare.py](./eval/compare.py)。这个 Python 示例默认用两道题演示如何顺序加载原模型和 LoRA，调用 `evaluator.evaluate()` 并写出对比报告。想与上面的 CLI 评测范围一致，可直接使用[两个完整基准的 Python 示例](#对比全部自定义任务)。两种入口可以独立运行。
 
 ```bash
 python eval/compare.py
@@ -224,7 +222,7 @@ python scripts/web_demo.py
 | --- | --- |
 | [原生命令](./eval/custom/README.md) · [任务索引](./eval/custom/blueprint.csv) | 如何指定模型、任务和配置目录 |
 | [训练](./trainer/train_lora.py) · [数据处理](./utils/sft_data.py) · [损失](./trainer/loss.py) | 一条多轮对话如何拆成训练样本 |
-| [选择题](./eval/custom/qa_01.yaml) · [生成题](./eval/custom/qa_30.yaml) · [评分函数](./eval/custom/scoring.py) | 题目如何变成请求和分数 |
+| [业务可靠性](./eval/custom/_business_reliability.yaml) · [领域能力](./eval/custom/_domain_capability.yaml) · [评分函数](./eval/custom/scoring.py) | 如何从基准找到分组、子任务与评分规则 |
 | [模型推理](./eval/inference.py) · [评测入口](./eval/run.py) | 两版模型如何在同一批题上运行 |
 | [匿名复核](./eval/review.py) · [报告](./eval/report.py) | 如何按任务和场景汇总，并复查具体回答 |
 | [网页演示](./scripts/web_demo.py) · [合并导出](./export/merge_lora.py) | 如何切换适配器与合并模型 |
