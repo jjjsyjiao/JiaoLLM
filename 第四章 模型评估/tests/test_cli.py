@@ -82,9 +82,9 @@ class CLITest(unittest.TestCase):
 
         chapter = readme_commands(ROOT / "README.md")
         guide = readme_commands(CUSTOM / "README.md")
-        tasks = ["ceval-valid", "xcopa_zh"]
-        trial = ["ceval-valid_computer_network", "xcopa_zh"]
-        names = set(tasks + trial)
+        tasks = ["mmlu", "ceval-valid", "xcopa_zh"]
+        trial = ["mmlu_abstract_algebra", "ceval-valid_computer_network", "xcopa_zh"]
+        names = set(tasks + trial + ["mmlu_stem"])
         self.assertEqual(set(TaskManager().match_tasks(sorted(names))), names)
         for mode in ("base", "lora", "check"):
             path = f"out/cli/general-{mode}"
@@ -96,7 +96,8 @@ class CLITest(unittest.TestCase):
                 self.assertEqual(args, chapter[path])
                 self.assertNotIn("--limit", args)
             start = args.index("--tasks") + 1
-            self.assertEqual(args[start : start + 2], trial if mode == "check" else tasks)
+            stop = next(i for i in range(start, len(args)) if args[i].startswith("--"))
+            self.assertEqual(args[start:stop], trial if mode == "check" else tasks)
             self.assertEqual(args[args.index("--num_fewshot") + 1], "0")
             self.assertEqual(args[args.index("--model") + 1], "hf-multimodal")
             model_args = args[args.index("--model_args") + 1].split(",")

@@ -4,7 +4,7 @@
 
 所有命令都从仓库的 `第四章 模型评估/` 目录执行。先准备环境和 Qwen3.5-2B 底座。评估微调模型还需要[同一底座训练的 LoRA](../../README.md#准备-lora-适配器)。
 
-只测通用能力，可以直接跳到[第 5 节的 C-Eval 和 XCOPA 中文版](#5-选择内置基准)。评估领域能力和业务可靠性时，原生 `lm_eval` 直接读取 `eval/custom/` 的 YAML、JSONL 和 `scoring.py`。下面先用两道自定义题理解评测过程。
+只测通用能力，可以直接跳到[第 5 节的 MMLU、C-Eval 和 XCOPA 中文版](#5-选择内置基准)。评估领域能力和业务可靠性时，原生 `lm_eval` 直接读取 `eval/custom/` 的 YAML、JSONL 和 `scoring.py`。下面先用两道自定义题理解评测过程。
 
 | 任务 | 配置 | 样本 | 观察重点 |
 | --- | --- | --- | --- |
@@ -152,42 +152,52 @@ lm_eval --model hf-multimodal \
 
 ## 5. 选择内置基准
 
-想检查微调前后的通用能力，可以直接在 `--tasks` 后写内置基准名。这里使用 [C-Eval](https://huggingface.co/datasets/ceval/ceval-exam) 和 [XCOPA 中文版](https://huggingface.co/datasets/cambridgeltl/xcopa)，两者都是选择题，使用各自的内置提示模板。
+想检查微调前后的通用能力，可以直接在 `--tasks` 后写内置基准名。这里使用 [MMLU](https://huggingface.co/datasets/cais/mmlu)、[C-Eval](https://huggingface.co/datasets/ceval/ceval-exam) 和 [XCOPA 中文版](https://huggingface.co/datasets/cambridgeltl/xcopa)。三个基准都使用各自的内置选择题模板。
 
 ### 查找任务名
 
 ```bash
-lm_eval ls groups | grep 'ceval-valid'
-lm_eval ls subtasks | grep -E 'ceval-valid_computer_network|xcopa_zh'
-lm_eval validate --tasks ceval-valid,xcopa_zh
+lm_eval ls groups | grep -E '^[|] *(mmlu|mmlu_stem|ceval-valid) *[|]'
+lm_eval ls subtasks | grep -E '^[|] *(mmlu_abstract_algebra|ceval-valid_computer_network|xcopa_zh) *[|]'
+lm_eval validate --tasks mmlu,mmlu_stem,mmlu_abstract_algebra,ceval-valid,ceval-valid_computer_network,xcopa_zh
 ```
 
 前两行分别查分组和具体任务。去掉管道和 `grep` 可以浏览完整列表。最后一行只检查名称，数据能否加载需要实际试跑。`validate` 用逗号连接名称，运行评测时可用空格分隔。
 
 | 想评估的范围 | 命令中的任务参数 | 评测内容 |
 | --- | --- | --- |
+| MMLU 全部学科 | `--tasks mmlu` | 4 个分组、57 个学科，英文测试集共 14,042 题 |
+| MMLU 单个分组 | `--tasks mmlu_stem` | 只评 STEM 分组的 19 个学科 |
+| MMLU 单个学科 | `--tasks mmlu_abstract_algebra` | 只评抽象代数，测试集 100 题 |
 | C-Eval 全部学科 | `--tasks ceval-valid` | 52 个学科，验证集共 1,346 题，比较 A、B、C、D 的条件对数似然 |
 | C-Eval 单个学科 | `--tasks ceval-valid_computer_network` | 只评计算机网络，验证集 19 题 |
 | XCOPA 中文版 | `--tasks xcopa_zh` | 中文测试集 500 题，比较两个候选原因或结果的条件对数似然 |
-| 两个基准一起跑 | `--tasks ceval-valid xcopa_zh` | 每版模型共 1,846 题，两个基准分别报告准确率 |
+| 两个中文基准 | `--tasks ceval-valid xcopa_zh` | 每版模型共 1,846 题 |
+| 三个基准一起跑 | `--tasks mmlu ceval-valid xcopa_zh` | 每版模型共 15,888 题，三个基准分别报告准确率 |
+
+### MMLU 的任务层级
+
+以文章中的抽象代数为例，它在框架里的层级是 `mmlu` → `mmlu_stem` → `mmlu_abstract_algebra`。打开[抽象代数配置](https://github.com/EleutherAI/lm-evaluation-harness/blob/v0.4.13/lm_eval/tasks/mmlu/default/mmlu_abstract_algebra.yaml)，可以看到 `dataset_name: abstract_algebra` 选择数据子集，`task: mmlu_abstract_algebra` 才是命令行使用的任务名。选中上级分组时，框架会自动展开下级任务。
+
+[标准 MMLU 模板](https://github.com/EleutherAI/lm-evaluation-harness/blob/v0.4.13/lm_eval/tasks/mmlu/default/_default_template_yaml)把题干和四个选项一起放进提示词，比较 A、B、C、D 四个候选字母的条件对数似然。下方命令统一使用 0-shot。要复现文章里的 5-shot 示例，两版模型都改用 `--tasks mmlu_abstract_algebra --num_fewshot 5`，框架会按 `first_n` 取该学科 `dev` 划分的前 5 题作示范，在 `test` 划分上计分。
 
 框架自带任务配置，原生 CLI 首次运行时通过 Hugging Face Datasets 下载并缓存公开数据。已有完整缓存时可以离线运行。[Python API 进阶篇](../../README.md#加入通用能力评估)使用的 `public_cache/` 是另一份缓存。运行下面的 CLI 命令无需先执行 `python eval/public_data.py`。
 
-### 先用原模型试跑两题
+### 先用原模型试跑三题
 
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --tasks ceval-valid_computer_network xcopa_zh --limit 1 \
+  --tasks mmlu_abstract_algebra ceval-valid_computer_network xcopa_zh --limit 1 \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
   --log_samples --output_path out/cli/general-check
 ```
 
-`--limit 1` 对每个子任务分别生效。这条命令从计算机网络和中文因果推理中各取一题。如果把单科名换成 `ceval-valid`，就会运行 52 道 C-Eval 题和 1 道 XCOPA 题。试跑只用来确认流程和输出，正式评测请去掉 `--limit`。
+`--limit 1` 对每个子任务分别生效。这条命令从抽象代数、计算机网络和中文因果推理中各取一题。若改成 `--tasks mmlu ceval-valid xcopa_zh --limit 1`，就会运行 57 + 52 + 1 = 110 题。试跑只用来确认流程和输出，正式评测请去掉 `--limit`。
 
 ### 分别评估两版模型
 
-下面两条命令同时选择两个基准。只想评其中一个时，在两条命令中同步修改 `--tasks`，并为新实验另选输出目录。两版都使用 0-shot、相同的精度和随机种子。内置任务无需 `--include_path`。为与本章 Python 评测保持一致，不添加聊天模板、业务系统提示或生成参数。
+下面两条命令同时选择三个基准。只想评 MMLU 时，两条命令都保留 `--tasks mmlu`，并为新实验另选输出目录。两版都使用 0-shot、相同的精度和随机种子。使用内置模板时省去 `--include_path`、聊天模板、业务系统提示和生成参数。
 
 全量评测在 CPU 上耗时较长。如果使用支持 BF16 的 Apple Silicon，可将两条命令的 `--device cpu` 改为 `--device mps`，把 `dtype=float32` 改为 `dtype=bfloat16`，保留 `softmax_dtype=float32`。
 
@@ -196,7 +206,7 @@ lm_eval --model hf-multimodal \
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --tasks ceval-valid xcopa_zh \
+  --tasks mmlu ceval-valid xcopa_zh \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
   --log_samples --output_path out/cli/general-base
 ```
@@ -206,7 +216,7 @@ lm_eval --model hf-multimodal \
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --tasks ceval-valid xcopa_zh \
+  --tasks mmlu ceval-valid xcopa_zh \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
   --log_samples --output_path out/cli/general-lora
 ```
@@ -217,11 +227,16 @@ lm_eval --model hf-multimodal \
 
 | 查看对象 | 汇总文件中的字段 | 如何理解 |
 | --- | --- | --- |
+| MMLU 总体 | `groups["mmlu"]["acc,none"]` | 按各学科有效题量加权的准确率 |
+| MMLU 的 STEM 分组 | `groups["mmlu_stem"]["acc,none"]` | 只汇总 STEM 分组内的 19 个学科 |
+| MMLU 抽象代数 | `results["mmlu_abstract_algebra"]["acc,none"]` | 抽象代数答对的题数除以该学科的评测题数 |
 | C-Eval 总体 | `groups["ceval-valid"]["acc,none"]` | 按各学科有效题量加权的准确率 |
 | C-Eval 计算机网络 | `results["ceval-valid_computer_network"]["acc,none"]` | 该学科答对的题数除以该学科的评测题数 |
 | XCOPA 中文版 | `results["xcopa_zh"]["acc,none"]` | 中文因果推理准确率 |
 
-只选单科时，读取该任务的 `results`，没有整组 C-Eval 的总分。想查哪道题从答对变成答错，可在两份 `samples_任务名_*.jsonl` 中按 `doc_id` 配对，确认 `prompt_hash` 相同，再对照 `acc` 和 `filtered_resps`。
+只选单科时，读取该任务的 `results`，不会生成上级分组的总分。抽象代数在终端表格中可能显示为 `abstract_algebra`，JSON 中的任务名仍为 `mmlu_abstract_algebra`。
+
+想查哪道题从答对变成答错，可在两份 `samples_任务名_*.jsonl` 中按 `doc_id` 配对，确认 `prompt_hash` 相同，再对照 `acc` 和 `filtered_resps`。
 
 ## 6. 修改自己的题目
 

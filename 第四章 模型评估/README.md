@@ -35,7 +35,7 @@ eval/
 
 | 层次 | 要回答的问题 | 本章怎么测 |
 | --- | --- | --- |
-| 通用能力 | 模型原有能力有没有变化？ | 内置 C-Eval 验证集与 XCOPA 中文测试集，分别看准确率 |
+| 通用能力 | 模型原有能力有没有变化？ | CLI 可选 MMLU、C-Eval 和 XCOPA 中文版。Python 对比报告使用后两个基准 |
 | 领域能力 | 能否掌握术语、理解文档、应用流程和规则？ | 6 个分组、29 个子任务，其中 5 项是文本建模诊断 |
 | 业务可靠性 | 缺少信息时会追问吗？条件变化时能否改判？ | 6 个分组、31 个子任务，单列误拒、无依据回答和关键错误 |
 
@@ -111,14 +111,16 @@ lm_eval --model hf-multimodal \
 
 ### 用内置基准评估通用能力
 
-用 `--tasks ceval-valid xcopa_zh` 同时选择 C-Eval 验证集和 XCOPA 中文测试集。只评其中一个，保留对应的名称即可。首次运行时，原生 CLI 通过 Hugging Face Datasets 获取公开数据。两版模型都使用内置模板和 0-shot，省去自定义目录、聊天模板及业务系统指令。
+用 `--tasks mmlu ceval-valid xcopa_zh` 同时选择 MMLU、C-Eval 和 XCOPA 中文版。首次运行时，原生 CLI 通过 Hugging Face Datasets 获取公开数据。两版模型都使用内置模板和 0-shot，省去自定义目录、聊天模板及业务系统指令。
+
+沿用文章中的 [MMLU 示例](./eval/custom/README.md#mmlu-的任务层级)，只需替换下面两条命令中的 `--tasks` 参数。`--tasks mmlu` 评估全部 57 个学科，`--tasks mmlu_stem` 只评 STEM 分组，`--tasks mmlu_abstract_algebra` 只评抽象代数。首次练习建议先看[三题试跑命令](./eval/custom/README.md#先用原模型试跑三题)。
 
 **原模型**
 
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --tasks ceval-valid xcopa_zh \
+  --tasks mmlu ceval-valid xcopa_zh \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
   --log_samples --output_path out/cli/general-base
 ```
@@ -128,12 +130,12 @@ lm_eval --model hf-multimodal \
 ```bash
 lm_eval --model hf-multimodal \
   --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
-  --tasks ceval-valid xcopa_zh \
+  --tasks mmlu ceval-valid xcopa_zh \
   --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
   --log_samples --output_path out/cli/general-lora
 ```
 
-在各自的 `results_*.json` 中，查看 C-Eval 的 `groups["ceval-valid"]["acc,none"]` 和 XCOPA 的 `results["xcopa_zh"]["acc,none"]`。[基础篇的内置基准示例](./eval/custom/README.md#5-选择内置基准)还提供了查找任务名、只选一个学科和先跑两道题的命令。
+在两版模型各自的 `results_*.json` 中，MMLU 总准确率看 `groups["mmlu"]["acc,none"]`，抽象代数准确率看 `results["mmlu_abstract_algebra"]["acc,none"]`。其他分组和基准的字段见[基础篇的结果对照表](./eval/custom/README.md#读取两份结果)。
 
 ## 进阶实战（Python API）
 
