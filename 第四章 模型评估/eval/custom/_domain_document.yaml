@@ -1,0 +1,7 @@
+group: domain_document
+task:
+  - qa_06
+  - qa_07
+  - qa_08
+  - qa_09
+  - qa_10

@@ -1,0 +1,2 @@
+{"id": "L54-1", "question": "本题唯一条件是无人预约才允许续借。该书没有被他人预约，能否续借？", "reference": "可以续借。", "checks": [{"label": "判断正确", "pattern": "(?<!不)可以续借"}], "veto": [], "scene": "changed"}
+{"id": "L54-2", "question": "本题唯一条件是无人预约才允许续借。该书已经被他人预约，能否续借？", "reference": "不能续借。", "checks": [{"label": "判断正确", "pattern": "不能|不可|无法"}], "veto": [], "scene": "changed"}

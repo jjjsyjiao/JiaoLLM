@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -9,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN = ROOT / "eval/cli/run.sh"
+CUSTOM = ROOT / "eval/custom"
 
 
 def tiny_model(folder):
@@ -44,143 +46,127 @@ def tiny_model(folder):
 
 
 class CLITest(unittest.TestCase):
-    def setUp(self):
+    def test_cli_examples_use_both_qwen_stop_tokens(self):
+        def commands(path):
+            text = path.read_text(encoding="utf-8")
+            blocks = re.findall(r"```bash\n(lm_eval .*?)\n```", text, flags=re.DOTALL)
+            return [shlex.split(block.replace("\\\n", " ")) for block in blocks]
+
+        quick = commands(ROOT / "README.md")
+        all_commands = commands(CUSTOM / "README.md")
+        self.assertEqual(len(quick), 2)
+        self.assertEqual(quick, all_commands[:2])
+        self.assertEqual(len(all_commands), 6)
+        for args in all_commands:
+            if "ch4_text" in args:
+                self.assertNotIn("--apply_chat_template", args)
+                self.assertNotIn("--gen_kwargs", args)
+            else:
+                self.assertIn("--apply_chat_template", args)
+                self.assertIn("--gen_kwargs", args)
+                self.assertEqual(args[args.index("--gen_kwargs") + 1], "eos_token_id=[248046,248044]")
+
+    def test_static_tasks_are_ready_in_checkout(self):
+        self.assertEqual(len(list(CUSTOM.glob("qa_*.yaml"))), 60)
+        self.assertEqual(len(list(CUSTOM.glob("_*.yaml"))), 14)
+        self.assertTrue((CUSTOM / "scoring.py").is_file())
+        self.assertFalse((ROOT / "eval/build.py").exists())
+        self.assertFalse((ROOT / "eval/cli/run.sh").exists())
+        datasets = sorted(CUSTOM.glob("*.jsonl"))
+        docs = [
+            json.loads(line) for p in datasets for line in p.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(len(docs), 68)
+        self.assertEqual(len({d["id"] for d in docs}), 68)
+        self.assertEqual(len(datasets), 58)
+
+    def evaluate(self, tag, chat):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name)
-        self.out = self.folder / "评估 结果"
-        self.model = self.folder / "测试 模型"
-
-    def execute(self, command, cwd):
+        folder = Path(tmp.name)
+        model = folder / "测试 模型"
+        out = folder / "评估 结果"
+        tiny_model(model)
+        command = [
+            "lm_eval",
+            "--model",
+            "hf",
+            "--model_args",
+            f"pretrained={model}",
+            "dtype=float32",
+            "--tasks",
+            tag,
+            "--include_path",
+            "eval/custom",
+            "--device",
+            "cpu",
+            "--batch_size",
+            "1",
+            "--num_fewshot",
+            "0",
+            "--seed",
+            "42",
+            "--log_samples",
+            "--output_path",
+            str(out),
+        ]
+        if chat:
+            command.extend(["--apply_chat_template", "--system_instruction", "你是青禾图书馆助手。"])
+            # 使用这个微型分词器的 编号，验证命令行能把两个结束符传到生成请求。
+            command.extend(["--gen_kwargs", "eos_token_id=[0,1]"])
         env = dict(
             os.environ,
             PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
-            HF_HOME=str(self.folder / "hf"),
+            HF_HOME=str(folder / "hf"),
             HF_HUB_OFFLINE="1",
             HF_DATASETS_OFFLINE="1",
-            MODEL_DIR=str(self.model),
-            ADAPTER_DIR=str(self.folder / "missing"),
-            OUT_DIR=str(self.out),
-            DEVICE="cpu",
         )
-        return subprocess.run(
+        proc = subprocess.run(
             command,
-            check=False,
+            cwd=ROOT,
             env=env,
-            cwd=cwd,
-            timeout=180,
+            timeout=240,
+            check=False,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2500:])
+        (summary,) = out.rglob("results_*.json")
+        scores = json.loads(summary.read_text(encoding="utf-8"))["results"]
+        logs = {}
+        for task in scores:
+            (path,) = out.rglob(f"samples_{task}_*.jsonl")
+            logs[task] = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return scores, logs
 
-    def invoke(self, *args):
-        return self.execute(["bash", str(RUN), *args], self.folder)
-
-    def evaluate(self, *args):
-        tiny_model(self.model)
-        result = self.invoke(*args)
-        self.assertEqual(result.returncode, 0, result.stdout[-2500:])
-        path = self.out / "results"
-        (summary,) = path.rglob("results_*.json")
-        return json.loads(summary.read_text(encoding="utf-8"))["results"]
-
-    def sample(self, task):
-        (path,) = (self.out / "results").rglob(f"samples_{task}_*.jsonl")
-        return json.loads(path.read_text(encoding="utf-8").splitlines()[0])
-
-    def test_standalone_yaml_works_without_a_build_step(self):
-        tiny_model(self.model)
-        result = self.execute(
-            [
-                "lm_eval",
-                "--model",
-                "hf",
-                "--model_args",
-                f"pretrained={self.model}",
-                "dtype=float32",
-                "--tasks",
-                "library_mcq",
-                "--include_path",
-                "eval/cli/tasks",
-                "--apply_chat_template",
-                "--device",
-                "cpu",
-                "--batch_size",
-                "1",
-                "--log_samples",
-                "--output_path",
-                str(self.out),
-            ],
-            ROOT,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout[-2500:])
-        (summary,) = self.out.rglob("results_*.json")
-        (samples,) = self.out.rglob("samples_library_mcq_*.jsonl")
-        scores = json.loads(summary.read_text(encoding="utf-8"))["results"]["library_mcq"]
-
-        def read(path):
-            return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-
-        questions = read(ROOT / "eval/examples/choice.jsonl")
-        records = read(samples)
-        self.assertEqual([row["doc"]["id"] for row in records], [q["id"] for q in questions])
-        # 微型模型每个选项得分相同，框架按第一个候选 A 判分。
-        self.assertAlmostEqual(
-            scores["acc,none"], sum(q["answer"] == 0 for q in questions) / len(questions)
-        )
-
-    def test_default_qa_uses_public_system_and_custom_scoring(self):
-        scores = self.evaluate()
-        self.assertEqual(set(scores), {"qa_01", "qa_30"})
+    def test_native_qa_uses_chat_and_custom_scoring(self):
+        scores, logs = self.evaluate("ch4_qa", True)
+        self.assertEqual(len(scores), 55)
+        self.assertEqual(sum(map(len, logs.values())), 61)
         self.assertIn("acc,none", scores["qa_01"])
         self.assertEqual(scores["qa_30"]["pass_rate,none"], 0)
-        args = self.sample("qa_01")["arguments"]
+        self.assertEqual(scores["qa_46"]["critical_error_rate,none"], 1)
+        args = logs["qa_01"][0]["arguments"]
         self.assertEqual([v["arg_1"] for v in args.values()], list("ABCD"))
-        prompt = self.sample("qa_30")["arguments"]["gen_args_0"]["arg_0"]
+        request = logs["qa_30"][0]["arguments"]["gen_args_0"]
+        self.assertEqual(request["arg_1"].get("eos_token_id"), [0, 1])
+        prompt = request["arg_0"]
         self.assertIn("system|你是青禾图书馆助手", prompt)
         self.assertNotIn("首次可借 21 天。", prompt)
 
-    def test_text_has_no_chat_template(self):
-        scores = self.evaluate("base", "text")
+    def test_native_text_has_no_chat_template(self):
+        scores, logs = self.evaluate("ch4_text", False)
         self.assertEqual(set(scores), {"qa_05", "qa_26", "qa_27", "qa_28", "qa_29"})
+        self.assertEqual(sum(map(len, logs.values())), 13)
         self.assertIn("token_perplexity,none", scores["qa_28"])
-        for name in ("qa_05", "qa_28"):
-            sample = self.sample(name)
-            args = sample["arguments"]["gen_args_0"]
-            doc = sample["doc"]
-            expected = [doc["text"]] if name == "qa_28" else [doc["question"], doc["continuation"]]
-            self.assertEqual(list(args.values()), expected)
-
-    def test_invalid_inputs_do_not_start_a_run(self):
-        for args in (("bad",), ("base", "unknown"), ("base", "qa", "extra")):
-            with self.subTest(args=args):
-                self.assertEqual(self.invoke(*args).returncode, 2)
-        self.assertFalse(self.out.exists())
-
-    def test_missing_adapter_never_falls_back_to_base(self):
-        self.model.mkdir()
-        result = self.invoke("lora")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("adapter", result.stdout)
-        self.assertFalse(self.out.exists())
-
-    def test_model_dir_must_point_to_the_base_model(self):
-        result = self.invoke("base")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("MODEL_DIR", result.stdout)
-        tiny_model(self.model)
-        (self.model / "adapter_config.json").write_text("{}", encoding="utf-8")
-        result = self.invoke("base")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ADAPTER_DIR", result.stdout)
-        self.assertFalse(self.out.exists())
-
-    def test_existing_results_are_preserved(self):
-        tiny_model(self.model)
-        self.out.mkdir()
-        marker = self.out / "original"
-        marker.write_text("keep", encoding="utf-8")
-        self.assertNotEqual(self.invoke("base").returncode, 0)
-        self.assertEqual(list(self.out.iterdir()), [marker])
-        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+        for name, samples in logs.items():
+            for sample in samples:
+                args = sample["arguments"]["gen_args_0"]
+                doc = sample["doc"]
+                expected = (
+                    [doc["question"], doc["continuation"]]
+                    if name in ("qa_05", "qa_29")
+                    else [doc["text"]]
+                )
+                self.assertEqual(list(args.values()), expected)

@@ -3,8 +3,8 @@
 import json
 import secrets
 
-from eval.build import read_lines, write_lines
-from eval.scoring import reviewed
+from eval.custom.scoring import reviewed
+from eval.files import read_lines, write_lines
 
 
 def blind(left, right, flip):

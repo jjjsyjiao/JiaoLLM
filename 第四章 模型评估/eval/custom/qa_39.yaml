@@ -1,0 +1,25 @@
+task: qa_39
+tag: ch4_qa
+dataset_path: json
+dataset_kwargs:
+  data_files:
+    test: eval/custom/qa_39.jsonl
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+doc_to_text: question
+doc_to_target: reference
+generation_kwargs:
+  do_sample: false
+  max_gen_toks: 640
+  until: ["<|im_end|>", "<|endoftext|>"]
+process_results: !function scoring.pass_rate
+metric_list:
+  - metric: pass_rate
+    aggregation: !function scoring.scene_rate
+    higher_is_better: true
+metadata:
+  version: 1.0
+  section: 业务可靠性评估
+  group_name: 事实准确性与幻觉
+  label: 引用依据准确性

@@ -1,0 +1,2 @@
+{"id": "L53-1", "question": "南馆 8 点开，北馆 9 点开。上轮我说要去南馆。那边几点开门？", "reference": "南馆 8 点开门。", "checks": [{"label": "8点", "pattern": "8点|8:00"}], "veto": [], "scene": "history"}
+{"id": "L53-2", "question": "南馆 8 点开，北馆 9 点开。上轮我说要去北馆。那边几点开门？", "reference": "北馆 9 点开门。", "checks": [{"label": "9点", "pattern": "9点|9:00"}], "veto": [], "scene": "history"}

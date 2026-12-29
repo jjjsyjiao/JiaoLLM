@@ -1,0 +1,6 @@
+group: domain_language_modeling
+task:
+  - qa_26
+  - qa_27
+  - qa_28
+  - qa_29

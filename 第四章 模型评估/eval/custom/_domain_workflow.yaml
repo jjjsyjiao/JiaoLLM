@@ -1,0 +1,7 @@
+group: domain_workflow
+task:
+  - qa_11
+  - qa_12
+  - qa_13
+  - qa_14
+  - qa_15

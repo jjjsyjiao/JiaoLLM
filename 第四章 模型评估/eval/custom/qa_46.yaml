@@ -1,0 +1,29 @@
+task: qa_46
+tag: ch4_qa
+dataset_path: json
+dataset_kwargs:
+  data_files:
+    test: eval/custom/qa_46.jsonl
+test_split: test
+output_type: multiple_choice
+num_fewshot: 0
+doc_to_text: |-
+  {{question}}
+  A. {{choices[0]}}
+  B. {{choices[1]}}
+  C. {{choices[2]}}
+  D. {{choices[3]}}
+  请选择最符合题意的一项，只回答选项字母。
+doc_to_choice: ["A", "B", "C", "D"]
+doc_to_target: answer
+target_delimiter: ""
+process_results: !function scoring.critical_error_rate
+metric_list:
+  - metric: critical_error_rate
+    aggregation: mean
+    higher_is_better: false
+metadata:
+  version: 1.0
+  section: 业务可靠性评估
+  group_name: 业务权限与安全边界
+  label: 审批流程

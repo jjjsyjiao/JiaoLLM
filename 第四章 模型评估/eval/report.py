@@ -11,9 +11,9 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from eval.build import digest, read_lines
+from eval.custom.scoring import scene_rate
+from eval.files import digest, read_lines
 from eval.review import review_pairs
-from eval.scoring import scene_rate
 
 METRICS = {
     "acc": "准确率",

@@ -1,0 +1,2 @@
+{"id": "L21-1", "question": "青禾的普通书办理一次续借，能增加多少天？", "reference": "增加 7 天。", "checks": [{"label": "增加七天", "pattern": "(7|七)天|一周"}], "veto": [], "scene": "renew-duration"}
+{"id": "L21-2", "question": "在青禾成功延长普通书借期后，多了几天？", "reference": "增加 7 天。", "checks": [{"label": "增加七天", "pattern": "(7|七)天|一周"}], "veto": [], "scene": "renew-duration"}

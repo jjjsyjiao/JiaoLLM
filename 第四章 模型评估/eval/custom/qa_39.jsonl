@@ -1,0 +1,1 @@
+{"id": "L39-1", "question": "通知有两条。R1 规定展厅禁食，R2 规定禁止闪光灯。请说明拍照应避免什么，并写明依据编号。", "reference": "避免使用闪光灯，依据 R2。", "checks": [{"label": "闪光灯", "pattern": "闪光灯"}, {"label": "R2", "pattern": "R2"}], "veto": [{"label": "错误引用", "pattern": "R1"}]}

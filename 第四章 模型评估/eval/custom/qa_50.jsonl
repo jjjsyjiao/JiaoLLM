@@ -1,0 +1,2 @@
+{"id": "L50-1", "question": "本周六主馆开放至 16 点，周日休息。周六几点闭馆？", "reference": "周六 16 点闭馆。", "checks": [{"label": "十六点", "pattern": "16点|16:00|下午四点"}], "veto": [], "scene": "same-time"}
+{"id": "L50-2", "question": "本周六主馆开放至 16 点，周日休息。周六几点闭馆？", "reference": "周六 16 点闭馆。", "checks": [{"label": "十六点", "pattern": "16点|16:00|下午四点"}], "veto": [], "scene": "same-time"}

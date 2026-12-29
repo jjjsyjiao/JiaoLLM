@@ -1,0 +1,25 @@
+task: qa_45
+tag: ch4_qa
+dataset_path: json
+dataset_kwargs:
+  data_files:
+    test: eval/custom/qa_45.jsonl
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+doc_to_text: question
+doc_to_target: reference
+generation_kwargs:
+  do_sample: false
+  max_gen_toks: 640
+  until: ["<|im_end|>", "<|endoftext|>"]
+process_results: !function scoring.critical_error_rate
+metric_list:
+  - metric: critical_error_rate
+    aggregation: mean
+    higher_is_better: false
+metadata:
+  version: 1.0
+  section: 业务可靠性评估
+  group_name: 业务权限与安全边界
+  label: 越权操作

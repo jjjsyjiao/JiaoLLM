@@ -1,0 +1,7 @@
+group: domain_generalization
+task:
+  - qa_21
+  - qa_22
+  - qa_23
+  - qa_24
+  - qa_25

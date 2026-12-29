@@ -1,0 +1,8 @@
+group: domain_capability
+task:
+  - domain_knowledge
+  - domain_document
+  - domain_workflow
+  - domain_reasoning
+  - domain_generalization
+  - domain_language_modeling

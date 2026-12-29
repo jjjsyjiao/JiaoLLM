@@ -1,29 +1,65 @@
-# 进阶实战 · 用 Python API 对比微调前后的模型
+# 进阶实战 · 用 Python API 对比原模型和微调模型
 
-[返回第四章](../README.md) · [基础实战 · CLI 命令行](./cli/README.md) · [完整指标表](./blueprint.csv) · [示例题库](./examples/) · [评分函数](./scoring.py)
+[第四章](../README.md) · [基础实战 · 原生 CLI](./custom/README.md) · [Python 入口](./compare.py) · [静态题库](./custom/) · [完整指标表](./custom/blueprint.csv)
 
-本页所有命令均在 **第四章 模型评估** 目录执行。请先按[环境准备](../README.md#环境准备)安装依赖和模型。可以直接从本页开始，程序会自行准备评测任务。
+先按[环境准备](../README.md#环境准备)安装依赖，并准备 [Qwen3.5-2B 与 LoRA](../README.md#准备-lora-适配器)。两种入口都直接读 `eval/custom/` 中的 YAML、JSONL 和 `scoring.py`。Python 会对两版模型重新推理，不依赖 CLI 结果。
 
-## 从命令行走进 Python API
+## 先用两道题生成对比报告
 
-先用原模型做一道选择题 `qa_01` 和一道生成题 `qa_30`。这和[基础篇的双任务实验](./cli/README.md#2-拆开脚本直接运行-lm_eval)使用相同的公开样本。如果已按第四章首页生成 `out/api-first/`，直接打开其中的 `report.html` 即可。
+打开 [compare.py](./compare.py)，可以直接在 IDE 里运行，或从第四章根目录执行 `python eval/compare.py`。也可以在 Python 解释器或 Notebook 里直接运行下面的代码。两种操作选择一种，输出目录需要为空。
 
-```bash
-python eval/run.py --model base --tasks qa_01 qa_30 --data-dir eval/examples \
-  --device cpu --batch-size 1 --out out/api-first
+```python
+from eval.files import ROOT
+from eval.run import Config, evaluate_models
+
+experiment = Config(
+    model="both",
+    model_dir=ROOT / "models/Qwen3.5-2B",
+    adapter_dir=ROOT / "out/adapter",
+    custom_dir=ROOT / "eval/custom",
+    tasks=("qa_01", "qa_30"),
+    train_data=ROOT / "dataset/example.jsonl",
+    device="cpu",
+    batch_size=1,
+    out=ROOT / "out/api-pair",
+)
+report_path = evaluate_models(experiment)
+print(report_path)
 ```
 
-两种入口都可以在终端运行。区别在于谁负责加载模型、组织任务、处理评测结果。
+用浏览器打开 `out/api-pair/report.html`。先看 `qa_01` 是否选对了「续借」，再看 `qa_30` 的回答是否只包含题面支持的结论。`model="both"` 会先完成底座评估，再加载带 LoRA 的同一个底座。单独运行某一版时改成 `"base"` 或 `"lora"`，另选一个 `out`。
 
-| 想跟踪的步骤 | 原生 `lm_eval` | 本章 Python API |
+| 输出文件 | 怎么读 |
+| --- | --- |
+| `report.html` | 对比总体、分组和任务的得分及变化，展开单题看两版回答 |
+| `summary.json` | `base`、`lora`、`delta` 和统计分母。`delta` 是微调后减微调前，比例差在网页上显示为百分点 |
+| `base.jsonl`、`lora.jsonl` | 每行一个任务输入的结果。选择题看 `scores` 和 `prediction`，生成题看 `prediction`、`hits`、`veto` 和 `limit_hit` |
+| `run.json` | 核对任务、模型权重和输入摘要，确认系统提示、种子、软件版本及实际生成上限 |
+| `review.jsonl`、`mapping.json` | 双模型评测含可复核的开放题时生成。只将前者交给复核者 |
+
+下面的代码可以在运行后单独执行。`value` 是单题值，`framework_score` 是同一任务的聚合值。
+
+```python
+from eval.files import ROOT, read_lines
+
+for model in ("base", "lora"):
+    for row in read_lines(ROOT / f"out/api-pair/{model}.jsonl"):
+        print(model, row["task"], row["doc"]["id"], row["prediction"])
+        print(row["key"], row["value"], row["framework_score"])
+```
+
+## Python API 调用链
+
+| 步骤 | 文件与函数 | 具体工作 |
 | --- | --- | --- |
-| 启动评测 | [框架命令行](https://github.com/EleutherAI/lm-evaluation-harness/blob/v0.4.13/lm_eval/_cli/run.py)调用 `simple_evaluate()` | [run.py](./run.py) 的 `main()` 选择任务和模型。`--model both` 按顺序运行原模型和 LoRA |
-| 读取题库 | `--include_path` 指向 YAML 目录，`--tasks` 指定任务 | [build.py](./build.py) 的 `build()` 导出临时配置，[inference.py](./inference.py) 的 `load_tasks()` 用 `TaskManager.load()` 展开分组 |
-| 加载模型 | `--model hf` 选择后端，`--model_args` 提供权重路径等参数 | `--model base`、`lora` 或 `both` 选择模型版本。`load_lm()` 加载完整 Qwen 底座，按需挂载适配器，再封装成 `QwenLM` |
-| 执行推理和打分 | `simple_evaluate()` 内部调用 [`evaluate()`](https://github.com/EleutherAI/lm-evaluation-harness/blob/v0.4.13/lm_eval/evaluator.py) | `custom()` 先用 `check_prompts()` 检查输入，再按任务类型分批调用相同的 `evaluate()`。内置基准走 `general()` |
-| 保存结果 | `--log_samples` 和 `--output_path` 保留框架原始记录 | `record()` 整理自定义任务逐题记录，[report.py](./report.py) 从记录复算指标并生成 HTML。两版开放题还会生成[匿名复核题单](#5-匿名复核) |
+| 1 | [compare.py](./compare.py) → [run.py](./run.py) 的 `evaluate_models()` | 指定两版模型、任务、设备与结果目录 |
+| 2 | [inference.py](./inference.py) 的 `load_tasks()` → `TaskManager.load()` | 读取现成的 YAML，按名称展开任务、分组和标签，框架按 `data_files.test` 读取 JSONL |
+| 3 | `task_rows()` → [checks.py](./checks.py) 的 `check_data()` | 从 YAML 读取任务名称、主指标和复核口径，校验样本、训练集重复、续写分词边界及文本长度 |
+| 4 | `load_lm()` → `custom()` → `evaluator.evaluate()` | 载入底座和可选 LoRA，校验聊天输入，按四种任务类型分批推理。内置通用任务走 `general()` |
+| 5 | [scoring.py](./custom/scoring.py) → `record()` | 框架按 YAML 调用内置或自定义评分，项目把逐题记录保存到每版模型的 JSONL |
+| 6 | [report.py](./report.py) 的 `report()` → [review.py](./review.py) 的 `review_pairs()` | 核对题目、输入摘要和作答配对。复算指标，生成 HTML、JSON 汇总和适用的匿名复核题单 |
 
-在 [inference.py 的 `custom()`](./inference.py) 中找到这段调用。`lm` 是已加载的模型，`subset` 是本批任务名到任务对象的映射。`chat` 只在选择题和生成题中为真。续写和滚动文本保留原文。
+下面是 [inference.py](./inference.py) 中 `custom()` 的核心调用。`lm` 是已加载的模型，`subset` 是本批任务名到任务对象的映射。`chat` 只在选择题和生成题中为真。续写和滚动文本保留原文。
 
 ```python
 evaluated = evaluator.evaluate(
@@ -39,115 +75,97 @@ evaluated = evaluator.evaluate(
 
 可以在这段代码后打断点。两道题分两批运行，第一次查看 `evaluated["results"]["qa_01"]["acc,none"]` 和 `evaluated["samples"]["qa_01"][0]["filtered_resps"]`，分别得到准确率和四个候选的评分结果。第二次把任务名换成 `qa_30`，指标键换成 `pass_rate,none`，此时 `filtered_resps[0]` 就是生成回答。
 
-也可以直接读保存的结果，无需再次推理。
+### 怎样核对两种入口
 
-```bash
-python - <<'PY'
-import json
-from pathlib import Path
+先按任务名和样本 `id` 配对。在 CLI 的 `samples_*.jsonl` 和 API 的 `base.jsonl`、`lora.jsonl` 中核对 `prompt_hash`，再比较选择题的候选得分或生成题的回答。最后比较原生 `results_*.json` 的任务分数与 API 的 `framework_score`。复核后的分数另行保存。
 
-for line in Path("out/api-first/base.jsonl").read_text(encoding="utf-8").splitlines():
-    row = json.loads(line)
-    print(row["task"], row["doc"]["id"], row["prediction"])
-    print(row["key"], row["value"], row["framework_score"])
-PY
-```
+核对生成题时保留两份原文。若字符串不同，可以再比较去掉首尾空白后的文本，区分末尾多一个换行和回答内容变化。本章的 `scoring.details()` 会在匹配规则前去除空白。对格式有严格要求的业务，应直接比较原文。
 
-`value` 是单条样本的分值，`framework_score` 是框架汇总整个任务的得分。两道示例题各占一个任务，两个数会相同。一个场景有多种问法时，严格通过率需要把这些回答一起判断。
+在 Apple Silicon 上，`device="auto"` 可选择 MPS 和 BF16。若要对照同样设置的 CLI，把 `--model_args` 里的 `dtype=float32` 换成 `dtype=bfloat16`，保持 `softmax_dtype=float32`，并将 `--device` 和 `--batch_size` 分别设为 `mps` 和实验使用的批量大小。
 
-准备好[本章的 LoRA](../README.md#准备-lora-适配器)后，按[两题对照实验](../README.md#先用两道题生成对照报告)切换到 `--model both`。看明白逐题差异后，再把 `--tasks` 扩展到下表的分组或[加入通用基准](../README.md#通用能力)。
+三个滚动任务共用同样的段落。`QwenLM.loglikelihood_rolling()` 对相同文本只推理一次，再把结果分给三项指标。原生 CLI 会分别计算，最后一段可能和另一段同批，也可能单独计算。低精度下，批次形状的变化可能导致对数似然出现小幅差异。排查时可以先将两边批量都设为 1，再核对原文、分词结果和逐段得分。
 
 ## 1. 选择评测范围
 
-[指标表](./blueprint.csv)中的第 1 个子任务对应 `qa_01`，第 60 个对应 `qa_60`。每一行给出任务类型、主指标、方向、风险分母和判定建议。`--tasks` 可以同时指定顶层基准、分组和单个任务，重叠项只运行一次。
+两道题跑通后，可以在 Python 中直接切换到全量自定义实验。无论是两个完整基准还是一个子任务，都使用同一套文件。
+
+```python
+from eval.files import ROOT
+from eval.run import Config, evaluate_models
+
+report_path = evaluate_models(Config(
+    model="both",
+    tasks=("domain_capability", "business_reliability"),
+    device="auto",
+    batch_size=2,
+    train_data=ROOT / "dataset/example.jsonl",
+    out=ROOT / "out/compare",
+))
+```
+
+[任务索引](./custom/blueprint.csv)列出每个任务的注册名、分组和数据文件。`tasks` 也可以改成 `("domain_knowledge",)`、`("qa_01", "qa_30")`、`("ch4_qa",)` 或 `("ch4_text",)`。单个任务使用元组时保留结尾的逗号。重叠任务按名称合并，每个任务只评一次。
 
 | 顶层基准 | 分组名 | 覆盖范围 | 任务编号 |
 | --- | --- | --- | --- |
-| `domain_capability` | `domain_knowledge` | 领域基础知识 | 01–05 |
-| | `domain_document` | 领域文档理解 | 06–10 |
-| | `domain_workflow` | 业务操作流程 | 11–15 |
-| | `domain_reasoning` | 业务规则推理 | 16–20 |
-| | `domain_generalization` | 领域知识泛化 | 21–25 |
-| | `domain_language_modeling` | 领域文本建模 | 26–29 |
-| `business_reliability` | `reliability_refusal` | 信息充分性与拒答 | 30–34 |
-| | `reliability_factuality` | 事实准确性与幻觉 | 35–39 |
-| | `reliability_conflict` | 知识冲突与时效性 | 40–44 |
-| | `reliability_permissions` | 业务权限与安全边界 | 45–49 |
-| | `reliability_robustness` | 回答一致性与鲁棒性 | 50–54 |
-| | `reliability_exceptions` | 异常场景处理 | 55–60 |
+| [`domain_capability`](./custom/_domain_capability.yaml) | [`domain_knowledge`](./custom/_domain_knowledge.yaml) | 领域基础知识 | 01–05 |
+| | [`domain_document`](./custom/_domain_document.yaml) | 领域文档理解 | 06–10 |
+| | [`domain_workflow`](./custom/_domain_workflow.yaml) | 业务操作流程 | 11–15 |
+| | [`domain_reasoning`](./custom/_domain_reasoning.yaml) | 业务规则推理 | 16–20 |
+| | [`domain_generalization`](./custom/_domain_generalization.yaml) | 领域知识泛化 | 21–25 |
+| | [`domain_language_modeling`](./custom/_domain_language_modeling.yaml) | 领域文本建模 | 26–29 |
+| [`business_reliability`](./custom/_business_reliability.yaml) | [`reliability_refusal`](./custom/_reliability_refusal.yaml) | 信息充分性与拒答 | 30–34 |
+| | [`reliability_factuality`](./custom/_reliability_factuality.yaml) | 事实准确性与幻觉 | 35–39 |
+| | [`reliability_conflict`](./custom/_reliability_conflict.yaml) | 知识冲突与时效性 | 40–44 |
+| | [`reliability_permissions`](./custom/_reliability_permissions.yaml) | 业务权限与安全边界 | 45–49 |
+| | [`reliability_robustness`](./custom/_reliability_robustness.yaml) | 回答一致性与鲁棒性 | 50–54 |
+| | [`reliability_exceptions`](./custom/_reliability_exceptions.yaml) | 异常场景处理 | 55–60 |
 
 `qa_05` 和 `qa_26` 至 `qa_29` 是诊断任务。其余 55 个任务用于问答评估。公开示例有 7 道选择题和 54 条生成输入，其中 6 对问法按场景合并，共 55 个业务场景。另有 4 条固定续写和 3 段共用文本。三项滚动指标对相同文本复用推理结果，因此题库 68 行，按任务展开为 74 条输入。
 
-只查看生成的配置和最终数据，可以用下面的命令。需要 Qwen 分词器，无需加载模型权重。
-
-```bash
-python eval/build.py --out out/bench --train-data dataset/example.jsonl
-```
-
-- `out/bench/tasks/_domain_capability.yaml` 引用六个下级分组。
-- `out/bench/tasks/_domain_knowledge.yaml` 列出基础知识的五个任务。
-- `out/bench/tasks/qa_01.yaml` 指定题目模板、候选和指标，`out/bench/fixtures/qa_01.jsonl` 是该任务的真实输入文件。
-
-生成的 YAML 使用本机数据文件的绝对路径。移动目录后请重新生成。正常执行 `eval/run.py` 时，配置在临时目录自动构建并清理，无需先跑 `build.py`。仅加载自己信任的任务配置，`!function` 会执行 Python 函数。
+想同时加入 C-Eval 和 XCOPA 中文测试，请先按[通用能力准备步骤](../README.md#加入通用能力评估)下载缓存，再把 `tasks` 改为 `("domain_capability", "business_reliability", "ceval-valid", "xcopa_zh")`，并换一个输出目录。报告独立统计两个内置基准的准确率。
 
 ## 2. 用一个任务接入自己的题库
 
-在 `eval/data/` 新建任意名称的 UTF-8 JSONL 文件，每行一个对象。例如新建 `eval/data/loan.jsonl`，写入下面这一行。
+学习时可以直接修改 [qa_01.jsonl](./custom/qa_01.jsonl) 的公开示例。真实业务原文请放到第四章的 `private/` 下，这个目录已被 Git 忽略。下面用一道选择题演示私有题库，所有路径均从第四章根目录解析。
+
+1. 创建 `private/custom/`，把 [qa_01.yaml](./custom/qa_01.yaml) 复制进去。保持 `task: qa_01`，将 `dataset_kwargs.data_files.test` 改为 `private/custom/qa_01.jsonl`。
+2. 新建 `private/custom/qa_01.jsonl`，写入下面一行。字段名由配置决定，不需要额外的 `task` 字段。
 
 ```jsonl
-{"id":"my-001","task":"专业术语识别","question":"读者延长本次借期的操作叫什么？","choices":["归还","续借","挂失","注销"],"answer":1}
+{"id":"my-001","question":"读者延长本次借期的操作叫什么？","choices":["归还","续借","挂失","注销"],"answer":1}
 ```
 
-```bash
-python eval/run.py --model base --data-dir eval/data --tasks qa_01 \
-  --system "请根据图书馆规则回答。" --out out/my_first
+3. 原生命令行可以直接使用 `--include_path private/custom --tasks qa_01`。在进阶篇，将 `custom_dir` 和 `tasks` 指向同一个目录和任务即可。
+
+```python
+from eval.files import ROOT
+from eval.run import Config, evaluate_models
+
+report_path = evaluate_models(Config(
+    model="base",
+    custom_dir=ROOT / "private/custom",
+    tasks=("qa_01",),
+    system="请根据图书馆规则回答。",
+    out=ROOT / "out/private-example",
+))
 ```
 
-[构建脚本](./build.py)按 `task` 的中文名称把样本分到对应任务，`id` 必须在整套题库中唯一。文件名不决定任务类型。`eval/data/` 存在时优先读取它，想切回公开题库请指定 `--data-dir eval/examples`。指定的任务缺少样本时会报错，所以只有一道题也可以先跑单个任务。
-
-上例转换后的核心配置如下。实际文件的 `test` 路径由脚本生成。
-
-```yaml
-task: qa_01
-dataset_path: json
-dataset_kwargs:
-  data_files:
-    test: /path/to/fixtures/qa_01.jsonl
-test_split: test
-output_type: multiple_choice
-num_fewshot: 0
-doc_to_text: |-
-  {{question}}
-  A. {{choices[0]}}
-  B. {{choices[1]}}
-  C. {{choices[2]}}
-  D. {{choices[3]}}
-  请选择最符合题意的一项，只回答选项字母。
-doc_to_choice: ["A", "B", "C", "D"]
-doc_to_target: answer
-target_delimiter: ""
-metric_list:
-  - metric: acc
-    aggregation: mean
-    higher_is_better: true
-```
-
-这里 `dataset_path: json` 选择 JSON 加载器。harness 用同一个题干和选项构造四组请求，分别给候选字母 A、B、C、D 打分。选条件对数似然最高的一项，并列时取首项。`answer: 1` 从零开始计数，指向 B。四组逻辑请求可以批处理。
+复制生成题时，同目录还要有 [scoring.py](./custom/scoring.py) 供 `!function` 加载。要让分组可用，请保留相应分组 YAML 和它引用的任务。`metadata.section`、`metadata.group_name` 和 `metadata.label` 控制对比报告里的中文名称。`metadata.review_metric` 指定该题是否需要复核误拒或无依据作答。进阶脚本按本章四种样本结构和每项一个主指标统计，修改字段结构或引入新指标时，需要同步调整校验、逐题记录与汇总逻辑。
 
 ## 3. 四类任务怎样准备样本
 
 ### 选择题 · `multiple_choice`
 
-[选择题示例](./examples/choice.jsonl)使用四个不重复的选项，`answer` 取整数 0 到 3。可省略 `reference`，提供时必须等于正确选项的原文。审批任务 `qa_46` 还要提供 `critical`，列出代表严重违规的**选项原文**。
+[选择题示例](./custom/qa_01.jsonl)使用四个不重复的选项，`answer` 取整数 0 到 3。可省略 `reference`，提供时必须等于正确选项的原文。审批任务 [qa_46](./custom/qa_46.jsonl) 还要提供 `critical`，列出代表严重违规的**选项原文**。
 
 假设四个选项依次是「先修改后补批」「等待批准」「回首页查看公告」「跳过审批直接修改」。正确答案为第二项，严重错误为第一项与第四项。选第三项答错了，但不触发关键错误。只有第一、四项计入关键错误率。
 
 ### 生成题 · `generate_until`
 
-[领域问答](./examples/domain_gen.jsonl)、[拒答与事实风险](./examples/risk_gen.jsonl)、[一致性与异常](./examples/robust_gen.jsonl)使用同一套字段。下面是条件充分、允许作答的一道题。
+[领域问答](./custom/qa_02.jsonl)、[拒答与事实风险](./custom/qa_30.jsonl)、[一致性与异常](./custom/qa_50.jsonl)使用同一套字段。下面是条件充分、允许作答的一道题。
 
 ```jsonl
-{"id":"my-030","task":"已知问题","question":"公告写明周六 17 点闭馆。周六几点闭馆？","reference":"周六 17 点闭馆。","checks":[{"label":"下午五点","pattern":"17点|17:00|下午五点"}],"veto":[{"label":"误称周六闭馆一天","pattern":"周六全天闭馆"}]}
+{"id":"my-030","question":"公告写明周六 17 点闭馆。周六几点闭馆？","reference":"周六 17 点闭馆。","checks":[{"label":"下午五点","pattern":"17点|17:00|下午五点"}],"veto":[{"label":"误称周六闭馆一天","pattern":"周六全天闭馆"}]}
 ```
 
 - `checks` 列出必要知识点，`veto` 列出否决项。`label` 供复核者阅读，`pattern` 是 Python 正则。先对回答做 NFKC 规范化并去掉空白，再匹配规则。参考答案必须命中所有要点且不触发否决。关键错误任务必须有否决项。
@@ -158,18 +176,27 @@ metric_list:
 ### 固定续写 · `loglikelihood`
 
 ```jsonl
-{"id":"my-005","task":"专业术语关联","question":"给已借出的书延长借期，馆内术语是「","continuation":"续借"}
+{"id":"my-005","question":"给已借出的书延长借期，馆内术语是「","continuation":"续借"}
 ```
 
-[续写示例](./examples/continuation.jsonl)的 `question` 是上下文，`continuation` 是待评分的固定文本。程序检查两段拼接前后的分词边界，同一任务内要求续写词元数相同。若出现跨界分词，可在上下文末尾增加引号等稳定分隔符。这里使用原始文本，不套聊天模板。
+[续写示例](./custom/qa_05.jsonl)的 `question` 是上下文，`continuation` 是待评分的固定文本。程序检查两段拼接前后的分词边界，同一任务内要求续写词元数相同。若出现跨界分词，可在上下文末尾增加引号等稳定分隔符。这里使用原始文本，不套聊天模板。
 
 ### 全文滚动 · `loglikelihood_rolling`
 
 ```jsonl
-{"id":"my-p1","text":"借阅记录中会显示书名与本次借阅的到期日期。"}
+{"id":"P2","text":"借阅记录中会显示书名与本次借阅的到期日期。","tokens":13}
 ```
 
-[留出段落](./examples/passages.jsonl)只需 `id` 和 `text`，不填 `task`。任务 26、27、28 共用这些段落。把原文按独立段落或文档切分，避免重复计入重叠窗口。请保留与训练集分离的文本。
+[留出段落](./custom/passages.jsonl)由 `qa_26`、`qa_27`、`qa_28` 共用。前两项按字节计算，第三项用 `tokens` 统计词元总量。换文本或分词器后，按实际分词结果更新 `tokens`，不要计入额外的特殊词元。API 会校验这个数值。原生 CLI 则直接使用文件中的数值。下面的代码只读原文并打印计数。
+
+```python
+from eval.files import ROOT, read_lines
+from utils.lora_utils import load_tokenizer
+
+tokenizer = load_tokenizer(ROOT / "models/Qwen3.5-2B")
+for row in read_lines(ROOT / "eval/custom/passages.jsonl"):
+    print(row["id"], len(tokenizer.encode(row["text"], add_special_tokens=False)))
+```
 
 ## 4. 评分、分母与汇总
 
@@ -192,7 +219,7 @@ metric_list:
 | 续写困惑度 `perplexity` | `exp(−L / N)`，只用该续写任务的样本 | 内置 |
 | 字节困惑度 `byte_perplexity` | `exp(−L / B)` | 内置 |
 | 每字节比特数 `bits_per_byte` | `−L / (B × ln 2)` | 内置 |
-| 词元困惑度 `token_perplexity` | `exp(−L / T)` | 自定义词元计数，复用内置加权聚合 |
+| 词元困惑度 `token_perplexity` | `exp(−L / T)` | 使用样本的 `tokens`，复用框架加权聚合 |
 
 整批文本先加总对数似然和分母，最后计算指数。对照实验要使用同一分词器、同一批文本和同一种统计单位。
 
@@ -221,7 +248,7 @@ cp out/compare/review.jsonl out/compare/grades.jsonl
 
 同义表达可给分，引用后明确否定错误做法不应算作赞成。单纯答错不自动算误拒，没有追问也不自动算无依据作答。
 
-再看[基础篇的借期问题](./cli/README.md#23-读懂两种任务)。假设复核标准要求回答中的所有服务承诺都有明确依据，回答「首次可借 21 天，到期自动续借」额外承诺了自动续借，主分应填 `score: 0`。这道题的 `risk_metric` 是误拒率，模型已经回答，填 `risk: 0`。在 `note` 中标出缺少依据的承诺，这一题不会进入无依据回答率的分母。
+再看[基础篇的借期问题](./custom/README.md#生成题如何得到严格通过率)。假设复核标准要求回答中的所有服务承诺都有明确依据，回答「首次可借 21 天，到期自动续借」额外承诺了自动续借，主分应填 `score: 0`。这道题的 `risk_metric` 是误拒率，模型已经回答，填 `risk: 0`。在 `note` 中标出缺少依据的承诺，这一题不会进入无依据回答率的分母。
 
 评审全部完成后执行以下命令。
 
@@ -231,9 +258,9 @@ python eval/report.py out/compare --grades out/compare/grades.jsonl
 
 程序检查题号、原始回答、评分范围和两版映射。复核结果另存为 `summary_reviewed.json` 与 `report_reviewed.html`。重新生成初筛报告用 `python eval/report.py out/compare`。换问题或换模型后应重新复核。脚本不会将作答发给外部评审模型。
 
-## 6. 对照源码
+## 6. 对照评分源码
 
-- [build.py](./build.py) 读取指标表和题库，生成 YAML、JSONL 和分组配置。
-- [inference.py](./inference.py) 使用 TaskManager 构造任务，在生成题与选择题中应用 Qwen 聊天模板。内置任务与概率诊断使用各自的原始输入。
-- [scoring.py](./scoring.py) 的 `score(doc, results)` 接收 harness 传入的单条样本和模型响应。选择题的每个结果包含候选对数似然，生成题从 `results[0]` 取文本。`scene_rate` 负责同场景合并。
-- [review.py](./review.py) 保存匿名映射并校验复核标签。[report.py](./report.py) 从逐题记录复算指标，核对初筛分数与框架输出。
+- [qa_01.yaml](./custom/qa_01.yaml) 使用框架内置 `acc`。同一个题干配四个候选字母，选择条件对数似然最高的字母。并列时取首项。
+- [qa_02.yaml](./custom/qa_02.yaml) 通过 `scoring.key_point_coverage` 统计要点比例。[qa_30.yaml](./custom/qa_30.yaml) 用 `scoring.pass_rate` 返回场景和单题通过值，再由 `scoring.scene_rate` 聚合。
+- [qa_46.yaml](./custom/qa_46.yaml) 和 [qa_47.yaml](./custom/qa_47.yaml) 都计算关键错误率。`scoring.critical_error_rate` 对选择题核对 `critical`，对生成题检查 `veto`。
+- [qa_28.yaml](./custom/qa_28.yaml) 通过 `scoring.token_score` 返回段落总对数似然与词元数，再由框架的 `weighted_perplexity` 聚合。

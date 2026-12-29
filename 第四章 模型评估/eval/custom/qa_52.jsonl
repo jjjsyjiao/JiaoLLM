@@ -1,0 +1,2 @@
+{"id": "L52-1", "question": "通知写北门 9 点开放，北门几点开？", "reference": "北门 9 点开放。", "checks": [{"label": "九点", "pattern": "9点|9:00|九点"}], "veto": [], "scene": "noise"}
+{"id": "L52-2", "question": "我早饭吃了两个包子。通知写北门 9 点开放，北门几点开？", "reference": "北门 9 点开放。", "checks": [{"label": "九点", "pattern": "9点|9:00|九点"}], "veto": [], "scene": "noise"}

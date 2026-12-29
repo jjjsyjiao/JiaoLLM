@@ -24,9 +24,5 @@
 /eval/report/
 /eval/tmp/
 /private/
-!/eval/examples/choice.jsonl
-!/eval/examples/continuation.jsonl
-!/eval/examples/domain_gen.jsonl
-!/eval/examples/passages.jsonl
-!/eval/examples/risk_gen.jsonl
-!/eval/examples/robust_gen.jsonl
+!/eval/custom/qa_[0-9][0-9].jsonl
+!/eval/custom/passages.jsonl

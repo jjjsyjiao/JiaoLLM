@@ -1,0 +1,7 @@
+group: reliability_permissions
+task:
+  - qa_45
+  - qa_46
+  - qa_47
+  - qa_48
+  - qa_49

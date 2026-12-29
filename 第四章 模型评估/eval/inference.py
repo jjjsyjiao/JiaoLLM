@@ -2,13 +2,15 @@
 
 import math
 from collections import defaultdict, deque
+from contextlib import chdir
 
 import torch
 from lm_eval import evaluator
 from lm_eval.models.huggingface import HFLM
 from lm_eval.tasks import TaskManager
 
-from eval.scoring import details
+from eval.custom.scoring import details
+from eval.files import CUSTOM, ROOT
 from utils.lora_utils import load_adapter, load_base, select_dtype, stop_ids
 
 
@@ -69,7 +71,9 @@ def load_lm(args, tokenizer, mode):
     model.generation_config.pad_token_id = tokenizer.pad_token_id
     if mode == "lora":
         model = load_adapter(model, args.adapter_dir)
-        if not model.active_adapters or not any("lora_A" in name for name, _ in model.named_parameters()):
+        if not model.active_adapters or not any(
+            "lora_A" in name for name, _ in model.named_parameters()
+        ):
             raise ValueError("未启用有效的 LoRA 适配器")
     model.to(args.device).eval()
     return QwenLM(
@@ -85,22 +89,49 @@ def load_lm(args, tokenizer, mode):
     )
 
 
-def load_tasks(path, rows):
-    manager = TaskManager(include_path=str(path), include_defaults=False)
-    selected = manager.load(sorted({row["top"] for row in rows}))
-    if set(selected["tasks"]) != {r["task"] for r in rows}:
-        raise ValueError("分组加载的任务与指标表不一致")
-    for task in selected["tasks"].values():
+def load_tasks(names, custom_dir=CUSTOM, max_new_tokens=None):
+    """与原生 CLI 共用 YAML 和数据路径，按名称展开分组或标签。"""
+    manager = TaskManager(include_path=str(custom_dir.resolve()), include_defaults=False)
+    unknown = set(names) - set(manager.all_tasks)
+    if unknown:
+        raise ValueError(f"未知任务或分组 {sorted(unknown)}")
+    tasks = {}
+    # YAML 中的相对路径和从第四章根目录启动 CLI 时一致。退出后恢复调用方目录。
+    with chdir(ROOT):
+        for name in dict.fromkeys(names):
+            tasks.update(manager.load(name)["tasks"])
+    for task in tasks.values():
         task.set_fewshot_seed(42)
-    return selected["tasks"]
+        if max_new_tokens is not None and task.OUTPUT_TYPE == "generate_until":
+            task.set_config("generation_kwargs", {"max_gen_toks": max_new_tokens}, update=True)
+    return dict(sorted(tasks.items()))
 
 
-def check_prompts(lm, tasks, system, max_tokens):
+def task_rows(tasks):
+    """直接读取任务 YAML 的主指标与中文报告标签。"""
+    rows = []
+    for name, task in tasks.items():
+        meta = task.get_config("metadata")
+        (metric,) = task.get_config("metric_list")
+        rows.append(
+            dict(
+                task=name,
+                section=meta["section"],
+                group_name=meta["group_name"],
+                name=meta["label"],
+                type=task.OUTPUT_TYPE,
+                key=metric["metric"],
+                extra=meta.get("review_metric", ""),
+                direction="↑" if metric["higher_is_better"] else "↓",
+            )
+        )
+    return rows
+
+
+def check_prompts(lm, tasks, system):
     for task in tasks.values():
         for doc in task.test_docs():
             if task.OUTPUT_TYPE == "loglikelihood_rolling":
-                if len(lm.tok_encode(doc["text"])) != doc["tokens"]:
-                    raise ValueError(f"{doc['id']} 滚动文本的分词结果不一致")
                 continue
             if task.OUTPUT_TYPE == "loglikelihood":
                 q, c = doc["question"], doc["continuation"]
@@ -119,14 +150,21 @@ def check_prompts(lm, tasks, system, max_tokens):
                 fewshot_as_multiturn=True,
                 chat_template=lm.apply_chat_template,
             )
-            budget = max_tokens if task.OUTPUT_TYPE == "generate_until" else 1
+            budget = (
+                task.get_config("generation_kwargs")["max_gen_toks"]
+                if task.OUTPUT_TYPE == "generate_until"
+                else 1
+            )
             if actual != expected or len(lm.tok_encode(actual)) + budget > lm.max_length:
                 raise ValueError(f"{doc['id']} 模板不符或输入过长")
 
 
 def record(spec, sample, lm):
-    doc = sample["doc"]
     kind, key = spec["type"], spec["key"]
+    raw = sample["doc"]
+    doc = dict(raw, main=key, extra=spec["extra"], scene=raw.get("scene", raw["id"]))
+    if kind == "multiple_choice":
+        doc.setdefault("reference", doc["choices"][doc["answer"]])
     response = sample["filtered_resps"]
     value = sample[key]
     result = dict(**spec, doc=doc, prompt_hash=sample["prompt_hash"], denominator=1)
@@ -161,8 +199,8 @@ def record(spec, sample, lm):
     return result
 
 
-def custom(lm, tasks, rows, system, max_tokens):
-    check_prompts(lm, tasks, system, max_tokens)
+def custom(lm, tasks, rows, system):
+    check_prompts(lm, tasks, system)
     results = []
     for kind in ("multiple_choice", "loglikelihood", "loglikelihood_rolling", "generate_until"):
         selected = [r for r in rows if r["type"] == kind]
