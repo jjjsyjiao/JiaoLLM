@@ -1,10 +1,10 @@
 # 基础实战 · 用 lm_eval 命令行分别评估两版 Qwen
 
-[第四章与环境准备](../../README.md#环境准备) · [60 个任务索引](./blueprint.csv) · [评分函数](./scoring.py) · [进阶实战 · Python API](../README.md)
+[第四章与环境准备](../../README.md#环境准备) · [内置基准命令](#5-选择内置基准) · [60 个自定义任务](./blueprint.csv) · [评分函数](./scoring.py) · [进阶实战 · Python API](../README.md)
 
-所有命令都从仓库的 `第四章 模型评估/` 目录执行。先准备环境和 Qwen3.5-2B 底座。第二条命令还需要[同一底座训练的 LoRA](../../README.md#准备-lora-适配器)。
+所有命令都从仓库的 `第四章 模型评估/` 目录执行。先准备环境和 Qwen3.5-2B 底座。评估微调模型还需要[同一底座训练的 LoRA](../../README.md#准备-lora-适配器)。
 
-`eval/custom/` 已包含完整的 YAML、JSONL 和 `scoring.py`。原生 `lm_eval` 可以直接读取。先用两道题理解评测过程。
+只测通用能力，可以直接跳到[第 5 节的 C-Eval 和 XCOPA 中文版](#5-选择内置基准)。评估领域能力和业务可靠性时，原生 `lm_eval` 直接读取 `eval/custom/` 的 YAML、JSONL 和 `scoring.py`。下面先用两道自定义题理解评测过程。
 
 | 任务 | 配置 | 样本 | 观察重点 |
 | --- | --- | --- | --- |
@@ -97,7 +97,7 @@ metric_list:
 
 **为什么还要读原文？** 如果回答是「首次可借 21 天，到期自动续借」，这道题的规则仍会给 1 分。它命中了借期，题目的 `veto` 为空，但自动续借没有依据。进阶篇会演示如何[匿名复核](../README.md#5-匿名复核)这类回答，并区分主分与误拒率。
 
-## 4. 扩展到全部 60 个任务
+## 4. 扩展到全部 60 个自定义任务
 
 问答要使用聊天模板，固定续写和滚动文本直接给原文打分。CLI 的模板开关作用于一次运行的所有任务，因此按 `tag` 把这两类输入分开。每版模型分别执行下列两批即可。
 
@@ -150,7 +150,80 @@ lm_eval --model hf-multimodal \
 
 [领域能力](./_domain_capability.yaml)里包含问答和文本两种输入，直接给整个基准套同一聊天模板会影响诊断结果。[进阶篇](../README.md)会根据 `output_type` 自动分批，可以在一次 Python 调用中选择两个完整基准。
 
-## 5. 修改自己的题目
+## 5. 选择内置基准
+
+想检查微调前后的通用能力，可以直接在 `--tasks` 后写内置基准名。这里使用 [C-Eval](https://huggingface.co/datasets/ceval/ceval-exam) 和 [XCOPA 中文版](https://huggingface.co/datasets/cambridgeltl/xcopa)，两者都是选择题，使用各自的内置提示模板。
+
+### 查找任务名
+
+```bash
+lm_eval ls groups | grep 'ceval-valid'
+lm_eval ls subtasks | grep -E 'ceval-valid_computer_network|xcopa_zh'
+lm_eval validate --tasks ceval-valid,xcopa_zh
+```
+
+前两行分别查分组和具体任务。去掉管道和 `grep` 可以浏览完整列表。最后一行只检查名称，数据能否加载需要实际试跑。`validate` 用逗号连接名称，运行评测时可用空格分隔。
+
+| 想评估的范围 | 命令中的任务参数 | 评测内容 |
+| --- | --- | --- |
+| C-Eval 全部学科 | `--tasks ceval-valid` | 52 个学科，验证集共 1,346 题，比较 A、B、C、D 的条件对数似然 |
+| C-Eval 单个学科 | `--tasks ceval-valid_computer_network` | 只评计算机网络，验证集 19 题 |
+| XCOPA 中文版 | `--tasks xcopa_zh` | 中文测试集 500 题，比较两个候选原因或结果的条件对数似然 |
+| 两个基准一起跑 | `--tasks ceval-valid xcopa_zh` | 每版模型共 1,846 题，两个基准分别报告准确率 |
+
+框架自带任务配置，原生 CLI 首次运行时通过 Hugging Face Datasets 下载并缓存公开数据。已有完整缓存时可以离线运行。[Python API 进阶篇](../../README.md#加入通用能力评估)使用的 `public_cache/` 是另一份缓存。运行下面的 CLI 命令无需先执行 `python eval/public_data.py`。
+
+### 先用原模型试跑两题
+
+```bash
+lm_eval --model hf-multimodal \
+  --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
+  --tasks ceval-valid_computer_network xcopa_zh --limit 1 \
+  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
+  --log_samples --output_path out/cli/general-check
+```
+
+`--limit 1` 对每个子任务分别生效。这条命令从计算机网络和中文因果推理中各取一题。如果把单科名换成 `ceval-valid`，就会运行 52 道 C-Eval 题和 1 道 XCOPA 题。试跑只用来确认流程和输出，正式评测请去掉 `--limit`。
+
+### 分别评估两版模型
+
+下面两条命令同时选择两个基准。只想评其中一个时，在两条命令中同步修改 `--tasks`，并为新实验另选输出目录。两版都使用 0-shot、相同的精度和随机种子。内置任务无需 `--include_path`。为与本章 Python 评测保持一致，不添加聊天模板、业务系统提示或生成参数。
+
+全量评测在 CPU 上耗时较长。如果使用支持 BF16 的 Apple Silicon，可将两条命令的 `--device cpu` 改为 `--device mps`，把 `dtype=float32` 改为 `dtype=bfloat16`，保留 `softmax_dtype=float32`。
+
+**原模型**
+
+```bash
+lm_eval --model hf-multimodal \
+  --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
+  --tasks ceval-valid xcopa_zh \
+  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
+  --log_samples --output_path out/cli/general-base
+```
+
+**微调后的模型**
+
+```bash
+lm_eval --model hf-multimodal \
+  --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
+  --tasks ceval-valid xcopa_zh \
+  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
+  --log_samples --output_path out/cli/general-lora
+```
+
+### 读取两份结果
+
+在 `out/cli/general-base/` 和 `out/cli/general-lora/` 的模型子目录中，分别打开对应时间的 `results_*.json`。以 `acc` 为主，对照同一个基准微调前后的准确率。
+
+| 查看对象 | 汇总文件中的字段 | 如何理解 |
+| --- | --- | --- |
+| C-Eval 总体 | `groups["ceval-valid"]["acc,none"]` | 按各学科有效题量加权的准确率 |
+| C-Eval 计算机网络 | `results["ceval-valid_computer_network"]["acc,none"]` | 该学科答对的题数除以该学科的评测题数 |
+| XCOPA 中文版 | `results["xcopa_zh"]["acc,none"]` | 中文因果推理准确率 |
+
+只选单科时，读取该任务的 `results`，没有整组 C-Eval 的总分。想查哪道题从答对变成答错，可在两份 `samples_任务名_*.jsonl` 中按 `doc_id` 配对，确认 `prompt_hash` 相同，再对照 `acc` 和 `filtered_resps`。
+
+## 6. 修改自己的题目
 
 - **看配置**　打开[任务索引](./blueprint.csv)，根据任务名找到 YAML，再跟着 `data_files.test` 打开对应 JSONL。`qa_26`、`qa_27`、`qa_28` 共用 [passages.jsonl](./passages.jsonl)，其余任务各有一份同名数据文件。修改数据后重新运行即可。
 - **看分组**　从 [_domain_capability.yaml](./_domain_capability.yaml) 进入 [_domain_knowledge.yaml](./_domain_knowledge.yaml)，再打开 [qa_01.yaml](./qa_01.yaml)。分组的 `task` 列出子分组或子任务，叶子配置的 `task` 是任务名。

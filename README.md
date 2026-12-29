@@ -27,7 +27,7 @@ python jiao_transformer.py
 
 **想从头训练一个小模型**　从[第二章](./第二章%20预训练/README.md)开始准备文本、训练并保存权重。也可以直接使用[第三章](./第三章%20微调/README.md)附带的预训练权重练习微调。两章的训练数据按各自 README 下载。
 
-**想验证微调有没有用**　[第四章](./第四章%20模型评估/README.md)可以独立运行。[基础实战](./第四章%20模型评估/eval/custom/README.md)直接用两条 `lm_eval` 命令分别评估原模型和 LoRA。[进阶实战](./第四章%20模型评估/eval/README.md)在 [compare.py](./第四章%20模型评估/eval/compare.py) 中调用 Python API，生成逐题对比报告，再做匿名复核。两种方式共用 [eval/custom](./第四章%20模型评估/eval/custom/) 中的配置、题库和评分函数。可以先跑离线测试，无需下载权重。第三章的 MiniMind 与第四章的 Qwen 架构不同，两章请分别准备环境和权重。
+**想验证微调有没有用**　[第四章](./第四章%20模型评估/README.md)可以独立运行。[基础实战](./第四章%20模型评估/eval/custom/README.md)用原生 `lm_eval` 命令分别评估原模型和 LoRA，可选[内置的 C-Eval 与 XCOPA 中文版](./第四章%20模型评估/eval/custom/README.md#5-选择内置基准)或自定义任务。[进阶实战](./第四章%20模型评估/eval/README.md)在 [compare.py](./第四章%20模型评估/eval/compare.py) 中调用 Python API，生成逐题对比报告，再做匿名复核。评估自定义任务时，两种方式共用 [eval/custom](./第四章%20模型评估/eval/custom/) 中的配置、题库和评分函数。可以先跑离线测试，无需下载权重。第三章的 MiniMind 与第四章的 Qwen 架构不同，两章请分别准备环境和权重。
 
 ## 推荐学习资料
 

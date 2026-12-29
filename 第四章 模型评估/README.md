@@ -6,10 +6,10 @@
 
 | 实战 | 从哪里开始 | 得到什么 |
 | --- | --- | --- |
-| [基础实战 · CLI 命令行](#基础实战cli-命令行) | 两条原生 `lm_eval` 命令，分别评估底座和 LoRA | 两份框架评分和逐题记录 |
+| [基础实战 · CLI 命令行](#基础实战cli-命令行) | 用 `lm_eval` 选择[内置基准](#用内置基准评估通用能力)或自定义任务，分别评估底座和 LoRA | 两份框架评分和逐题记录 |
 | [进阶实战 · Python API](#进阶实战python-api) | 打开 [eval/compare.py](./eval/compare.py)，在代码里选择模型与任务 | 自动配对的 HTML 对比报告、分组指标和匿名复核题单 |
 
-两种方式独立运行，直接读取 [eval/custom/](./eval/custom/) 下的同一套文件。自定义配置和样本已随仓库提供，评测前无需生成或导出。
+两种方式独立运行。评估自定义任务时，两者直接读取 [eval/custom/](./eval/custom/) 下的同一套配置和样本，评测前无需生成或导出。通用能力评估使用框架内置任务。
 
 ```text
 eval/
@@ -109,6 +109,32 @@ lm_eval --model hf-multimodal \
 
 [基础篇](./eval/custom/README.md)讲解每个参数、单题评分和全量命令。`ch4_qa` 选中 55 个问答任务，`ch4_text` 选中 5 个文本诊断任务。后者需要去掉聊天模板和系统指令。
 
+### 用内置基准评估通用能力
+
+用 `--tasks ceval-valid xcopa_zh` 同时选择 C-Eval 验证集和 XCOPA 中文测试集。只评其中一个，保留对应的名称即可。首次运行时，原生 CLI 通过 Hugging Face Datasets 获取公开数据。两版模型都使用内置模板和 0-shot，省去自定义目录、聊天模板及业务系统指令。
+
+**原模型**
+
+```bash
+lm_eval --model hf-multimodal \
+  --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
+  --tasks ceval-valid xcopa_zh \
+  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
+  --log_samples --output_path out/cli/general-base
+```
+
+**微调后的模型**
+
+```bash
+lm_eval --model hf-multimodal \
+  --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
+  --tasks ceval-valid xcopa_zh \
+  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
+  --log_samples --output_path out/cli/general-lora
+```
+
+在各自的 `results_*.json` 中，查看 C-Eval 的 `groups["ceval-valid"]["acc,none"]` 和 XCOPA 的 `results["xcopa_zh"]["acc,none"]`。[基础篇的内置基准示例](./eval/custom/README.md#5-选择内置基准)还提供了查找任务名、只选一个学科和先跑两道题的命令。
+
 ## 进阶实战（Python API）
 
 打开 [eval/compare.py](./eval/compare.py)。默认使用相同的两道题，直接通过 Python API 顺序加载原模型和 LoRA，调用 `evaluator.evaluate()`，最后写出对比报告。可以在 IDE 里运行文件，也可以在第四章根目录执行下面的命令。无需先运行 CLI。
@@ -143,7 +169,7 @@ print(report_path)
 
 ### 加入通用能力评估
 
-先联网下载并校验公开数据。后续评测从 `public_cache/` 读取。
+Python API 通过下方脚本下载并校验固定版本的公开数据，后续评测从 `public_cache/` 读取。只使用[原生 CLI](#用内置基准评估通用能力)时，跳过这一步。
 
 ```bash
 python eval/public_data.py

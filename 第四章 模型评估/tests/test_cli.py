@@ -14,6 +14,20 @@ ROOT = Path(__file__).resolve().parents[1]
 CUSTOM = ROOT / "eval/custom"
 
 
+def readme_commands(path):
+    """按输出目录索引文档里的模型调用，跳过 ls、validate 等查询命令。"""
+    text = path.read_text(encoding="utf-8")
+    blocks = re.findall(r"```bash\n(lm_eval --model .*?)\n```", text, flags=re.DOTALL)
+    commands = {}
+    for block in blocks:
+        args = shlex.split(block.replace("\\\n", " "))
+        directory = args[args.index("--output_path") + 1]
+        if directory in commands:
+            raise ValueError(f"{path} 的两条命令使用了同一个结果目录 {directory}")
+        commands[directory] = args
+    return commands
+
+
 def tiny_model(folder):
     """按字符切分，所有 logits 相同，贪心生成第一步即结束。"""
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -47,17 +61,14 @@ def tiny_model(folder):
 
 class CLITest(unittest.TestCase):
     def test_cli_examples_use_both_qwen_stop_tokens(self):
-        def commands(path):
-            text = path.read_text(encoding="utf-8")
-            blocks = re.findall(r"```bash\n(lm_eval .*?)\n```", text, flags=re.DOTALL)
-            return [shlex.split(block.replace("\\\n", " ")) for block in blocks]
-
-        quick = commands(ROOT / "README.md")
-        all_commands = commands(CUSTOM / "README.md")
-        self.assertEqual(len(quick), 2)
-        self.assertEqual(quick, all_commands[:2])
-        self.assertEqual(len(all_commands), 6)
-        for args in all_commands:
+        chapter = readme_commands(ROOT / "README.md")
+        guide = readme_commands(CUSTOM / "README.md")
+        for mode in ("base", "lora"):
+            path = f"out/cli/{mode}"
+            self.assertEqual(chapter[path], guide[path])
+        custom = [args for args in guide.values() if "--include_path" in args]
+        self.assertEqual(len(custom), 6)
+        for args in custom:
             if "ch4_text" in args:
                 self.assertNotIn("--apply_chat_template", args)
                 self.assertNotIn("--gen_kwargs", args)
@@ -65,6 +76,40 @@ class CLITest(unittest.TestCase):
                 self.assertIn("--apply_chat_template", args)
                 self.assertIn("--gen_kwargs", args)
                 self.assertEqual(args[args.index("--gen_kwargs") + 1], "eos_token_id=[248046,248044]")
+
+    def test_builtin_examples_select_native_tasks_without_business_prompts(self):
+        from lm_eval.tasks import TaskManager
+
+        chapter = readme_commands(ROOT / "README.md")
+        guide = readme_commands(CUSTOM / "README.md")
+        tasks = ["ceval-valid", "xcopa_zh"]
+        trial = ["ceval-valid_computer_network", "xcopa_zh"]
+        names = set(tasks + trial)
+        self.assertEqual(set(TaskManager().match_tasks(sorted(names))), names)
+        for mode in ("base", "lora", "check"):
+            path = f"out/cli/general-{mode}"
+            self.assertIn(path, guide)
+            args = guide[path]
+            if mode == "check":
+                self.assertEqual(args[args.index("--limit") + 1], "1")
+            else:
+                self.assertEqual(args, chapter[path])
+                self.assertNotIn("--limit", args)
+            start = args.index("--tasks") + 1
+            self.assertEqual(args[start : start + 2], trial if mode == "check" else tasks)
+            self.assertEqual(args[args.index("--num_fewshot") + 1], "0")
+            self.assertEqual(args[args.index("--model") + 1], "hf-multimodal")
+            model_args = args[args.index("--model_args") + 1].split(",")
+            self.assertIn("pretrained=models/Qwen3.5-2B", model_args)
+            self.assertEqual("peft=out/adapter" in model_args, mode == "lora")
+            self.assertIn("--log_samples", args)
+            custom_flags = {
+                "--include_path",
+                "--system_instruction",
+                "--apply_chat_template",
+                "--gen_kwargs",
+            }
+            self.assertFalse(custom_flags.intersection(args))
 
     def test_static_tasks_are_ready_in_checkout(self):
         self.assertEqual(len(list(CUSTOM.glob("qa_*.yaml"))), 60)
@@ -112,7 +157,7 @@ class CLITest(unittest.TestCase):
         ]
         if chat:
             command.extend(["--apply_chat_template", "--system_instruction", "你是青禾图书馆助手。"])
-            # 使用这个微型分词器的 编号，验证命令行能把两个结束符传到生成请求。
+            # 使用微型分词器的编号，验证命令行能把两个结束符传到生成请求。
             command.extend(["--gen_kwargs", "eos_token_id=[0,1]"])
         env = dict(
             os.environ,
