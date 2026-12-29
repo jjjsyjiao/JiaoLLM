@@ -1,4 +1,4 @@
-"""离线复算任务分、同口径场景汇总和可检索的 HTML 对比报告。"""
+"""按相同口径生成规则、LLM 裁判或匿名复核报告。仅 --judge-model 会请求裁判服务。"""
 
 import argparse
 import json
@@ -13,7 +13,7 @@ if not __package__:
 
 from eval.custom.scoring import scene_rate
 from eval.files import digest, read_lines
-from eval.review import review_pairs
+from eval.review import is_open, judge_answers, review_pairs
 
 METRICS = {
     "acc": "准确率",
@@ -109,7 +109,7 @@ def display(value, key, delta=False):
     return f"{value * 100:+.2f} 个百分点" if delta else f"{value:.2%}"
 
 
-def render(models, summary, checked, meta):
+def render(models, summary, checked, meta, judge_model=None):
     def table(lines):
         header = ["基准", "任务 / 分组", "指标", "样本或场景数"] + [LABELS[m] for m in models]
         if len(models) == 2:
@@ -144,7 +144,10 @@ def render(models, summary, checked, meta):
         ("通用能力", public),
         ("按相同指标汇总", lambda r: r["level"] == "总体"),
         ("各分组表现", lambda r: r["level"] == "分组"),
-        ("各项任务", lambda r: r["level"] == "任务" and not public(r) and r["metric"] not in DIAGNOSTICS),
+        (
+            "各项任务",
+            lambda r: r["level"] == "任务" and not public(r) and r["metric"] not in DIAGNOSTICS,
+        ),
         ("文本建模诊断", lambda r: r["metric"] in DIAGNOSTICS),
     ]:
         subset = [r for r in summary if pick(r)]
@@ -183,7 +186,9 @@ def render(models, summary, checked, meta):
                 note += "　达到生成上限"
             if r.get("tie"):
                 note += "　最高分并列，取首个候选"
-            if r["key"] not in DIAGNOSTICS:
+            if "rule_value" in r:
+                note += f"　{METRICS[r['key']]} · 规则 {r['rule_value']:.3g} / 裁判 {r['value']:.3g}"
+            elif r["key"] not in DIAGNOSTICS:
                 note += f"　{METRICS[r['key']]}单题值 {r['value']:.3g}"
             if r.get("risk") is not None:
                 note += f"　{METRICS[r['extra']]}标记 {r['risk']}"
@@ -195,12 +200,19 @@ def render(models, summary, checked, meta):
             "<h2>自定义题目与回答</h2><input id='filter' type='search' aria-label='筛选回答' placeholder='搜索题号、问题、回答或复核意见'>"
         )
         parts.extend(answers)
-    has_open = any(
-        r["type"] == "generate_until" and r["key"] != "exact_match" for r in next(iter(models.values()))
-    )
+    has_open = any(is_open(r) for r in next(iter(models.values())))
     stage = "自动评测"
+    method = ""
     if has_open:
-        stage = "开放题已完成语义复核" if checked else "自动评测 · 开放题为规则初筛"
+        stage = "已导入匿名复核评分" if checked else "自动评测 · 开放题为规则初筛"
+        method = (
+            "开放题采用导入的匿名评分。其他题型沿用初始评分。"
+            if checked
+            else ("正则匹配可能漏掉同义表达或误判否定句，可通过 LLM 裁判或匿名人工复核进一步确认。")
+        )
+    if judge_model:
+        stage = f"开放题 · LLM-as-a-Judge · {judge_model}"
+        method = "汇总采用开放题的裁判分。展开题目可对照规则分、裁判分及理由。选择题、精确匹配和文本诊断保持原分。"
     if meta.get("example_bank"):
         stage = "图书馆教学示例 · " + stage
     model_info = " / ".join(LABELS[m] for m in models)
@@ -218,7 +230,8 @@ def render(models, summary, checked, meta):
     limits = "　·　".join(notices)
     template = Path(__file__).with_name("template.html").read_text(encoding="utf-8")
     return (
-        template.replace("{{stage}}", stage)
+        template.replace("{{stage}}", escape(stage))
+        .replace("{{method}}", method)
         .replace("{{models}}", model_info)
         .replace("{{limits}}", limits)
         .replace(
@@ -231,7 +244,9 @@ def render(models, summary, checked, meta):
     )
 
 
-def report(folder, grades=None):
+def report(folder, grades=None, *, judge_model=None):
+    if grades is not None and judge_model is not None:
+        raise ValueError("人工复核与 LLM 裁判应分别生成报告")
     meta = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     models = {}
     for mode in meta["models"]:
@@ -240,20 +255,29 @@ def report(folder, grades=None):
             raise ValueError(f"{mode} 结果文件发生变化，无法配对复核")
         models[mode] = list(read_lines(path))
     review_pairs(folder, models, grades)
-    checked = grades is not None
+    checked = grades is not None or judge_model is not None
+    suffix = "_reviewed" if grades is not None else ""
+    if judge_model is not None:
+        judge_answers(folder, models, judge_model)
+        suffix = "_judge"
     summary = compare(models, checked)
-    suffix = "_reviewed" if checked else ""
     target = folder / f"report{suffix}.html"
     (folder / f"summary{suffix}.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
-    target.write_text(render(models, summary, checked, meta), encoding="utf-8")
+    target.write_text(render(models, summary, checked, meta, judge_model), encoding="utf-8")
     print(f"报告已保存于 {target.resolve()}")
+    return target
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--grades", type=Path, help="已填写的匿名复核题单")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--grades", type=Path, help="已填写的匿名复核题单")
+    source.add_argument("--judge-model", help="用指定裁判模型为已有的开放题作答评分")
     args = parser.parse_args()
-    report(args.folder, args.grades)
+    try:
+        report(args.folder, args.grades, judge_model=args.judge_model)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc

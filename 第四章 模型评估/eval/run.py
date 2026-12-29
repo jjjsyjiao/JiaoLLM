@@ -36,6 +36,7 @@ class Config:
     batch_size: int = 2
     max_new_tokens: int | None = None
     full_logits: bool = False
+    judge_model: str | None = None
 
 
 def arguments():
@@ -54,6 +55,7 @@ def arguments():
     cli.add_argument("--batch-size", type=int, default=Config.batch_size)
     cli.add_argument("--max-new-tokens", type=int, help="覆盖生成题 YAML 的 max_gen_toks")
     cli.add_argument("--full-logits", action="store_true", help="禁用候选 logits 的显存优化")
+    cli.add_argument("--judge-model", help="规则评分完成后，再用指定裁判模型评估开放题")
     return Config(**vars(cli.parse_args()))
 
 
@@ -112,6 +114,7 @@ def evaluate_models(config: Config) -> Path:
         "do_sample": False,
         "seed": 42,
         "full_logits": args.full_logits,
+        "judge_model": args.judge_model,
         "versions": {
             pkg: importlib.metadata.version(pkg)
             for pkg in ("lm-eval", "torch", "transformers", "peft", "datasets")
@@ -180,8 +183,10 @@ def evaluate_models(config: Config) -> Path:
     (out / "run.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    report(out)
-    return out / "report.html"
+    initial = report(out)
+    if args.judge_model is not None:
+        return report(out, judge_model=args.judge_model)
+    return initial
 
 
 if __name__ == "__main__":

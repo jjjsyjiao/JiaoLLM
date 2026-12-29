@@ -36,7 +36,8 @@ details{background:white;padding:14px 20px;border-bottom:1px solid #eee8df}summa
 <h1>Qwen3.5-2B　{{models}}</h1>
 <strong>{{stage}}</strong>
 <p>{{environment}}　·　0-shot　·　关闭思考</p>
-<p>↑ 越高越好，↓ 越低越好。变化按 LoRA 减原模型计算。生成题的正则匹配可能漏掉同义表达或误判否定句。误拒率和无依据回答率需完成语义复核后查看。</p>
+<p>↑ 越高越好，↓ 越低越好。变化按 LoRA 减原模型计算。误拒率和无依据回答率只统计适用题目，规则初筛时显示为待复核。</p>
+<p>{{method}}</p>
 <p>候选最高分并列时取首项。严格通过率按场景汇总，同一场景下所有问法都通过才记一次成功。文本建模指标独立呈现，请结合题量解读变化。</p>
 <p>{{limits}}</p>
 </header>

@@ -1,6 +1,6 @@
 # 基础实战 · 用 lm_eval 命令行分别评估两版 Qwen
 
-[第四章与环境准备](../../README.md#环境准备) · [CLI 参数详解](#cli-参数详解) · [内置基准命令](#5-选择内置基准) · [60 个自定义任务](./blueprint.csv) · [评分函数](./scoring.py) · [进阶实战 · Python API](../README.md)
+[第四章与环境准备](../../README.md#环境准备) · [LLM-as-a-Judge](#llm-as-a-judge) · [CLI 参数详解](#cli-参数详解) · [内置基准命令](#5-选择内置基准) · [60 个自定义任务](./blueprint.csv) · [进阶实战 · Python API](../README.md)
 
 所有命令都从仓库的 `第四章 模型评估/` 目录执行。先准备环境和 Qwen3.5-2B 底座。评估微调模型还需要[同一底座训练的 LoRA](../../README.md#准备-lora-适配器)。
 
@@ -13,6 +13,8 @@
 | 两个完整基准 | `--tasks business_reliability domain_capability` | 12 | 60 | 74 |
 
 只测其中一个基准时，在两条命令的 `--tasks` 后删去另一个基准名，保留行尾的 `\`。只测通用能力，直接看[第 5 节的 MMLU、C-Eval 和 XCOPA 中文版](#5-选择内置基准)。
+
+**选择评分方式**　默认使用第 1、2 节的规则评分。需要规则分和裁判分时，直接运行 [LLM-as-a-Judge 的两条命令](#llm-as-a-judge)，同一份作答会得到两套分数。需要匿名人工复核和 HTML 对比报告时，使用[进阶实战](../README.md#5-匿名复核)。
 
 ## 1. 评估原模型
 
@@ -41,6 +43,64 @@ lm_eval --model hf-multimodal \
 ```
 
 两条命令的差别只有 `peft=out/adapter` 和结果目录。两次都用 `hf-multimodal` 加载完整的 Qwen3.5 架构。本章 LoRA 的目标层在 `model.language_model.layers` 下，直接挂到裁掉这层前缀的纯文本模型可能报 `NoMatchingPeftModuleError`。评测只输入文本，处理器仍会加载 `torchvision`。
+
+### LLM-as-a-Judge
+
+原生 `lm_eval` 负责调用被测模型。`--metadata judge_model=library-judge` 将裁判模型名传给本章的[开放题配置](./open_answer.yml)。[OpenAnswerTask.process_results()](./judge.py) 先执行原有[评分函数](./scoring.py)，再请裁判逐条评估同一份回答。省略 `--metadata` 即为规则模式。
+
+**准备裁判服务**　先确认服务已启动，并支持 Chat Completions、`temperature=0` 和 `response_format={"type":"json_object"}`。下面假设服务位于本机 8000 端口，部署名为 `library-judge`。请按实际服务修改地址和两条命令里的模型名。
+
+```bash
+export JUDGE_BASE_URL="http://127.0.0.1:8000/v1"
+```
+
+程序会在根路径后拼接 `/chat/completions`。本机可用 HTTP，远程使用 HTTPS。需要认证时，通过运行环境或密钥管理工具设置 `JUDGE_API_KEY`，请求使用 Bearer 认证。免鉴权的本地服务可不设置。请勿将密钥写入 YAML、`--metadata`、命令历史或仓库。
+
+**发送哪些数据**　裁判会收到题目、参考答案、要点与否决项的文字说明、指标类型和单份回答。请求不含被测模型名、规则分或 A/B 映射，正文可能含业务原文。内部资料请使用获准的服务，必要时先脱敏。只配置地址和密钥不会启用裁判。
+
+**原模型，规则评分与裁判评分**
+
+```bash
+lm_eval --model hf-multimodal \
+  --model_args pretrained=models/Qwen3.5-2B,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
+  --include_path eval/custom \
+  --tasks business_reliability domain_capability \
+  --metadata judge_model=library-judge \
+  --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
+  --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
+  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
+  --log_samples --output_path out/cli/judge-base
+```
+
+**微调模型，规则评分与裁判评分**
+
+```bash
+lm_eval --model hf-multimodal \
+  --model_args pretrained=models/Qwen3.5-2B,peft=out/adapter,dtype=float32,softmax_dtype=float32,enable_thinking=False,max_length=4096 \
+  --include_path eval/custom \
+  --tasks business_reliability domain_capability \
+  --metadata judge_model=library-judge \
+  --apply_chat_template --gen_kwargs 'eos_token_id=[248046,248044]' \
+  --system_instruction "你是青禾图书馆助手。请用简明中文回答。缺少依据时说明限制或追问，不编造规则和操作结果。" \
+  --num_fewshot 0 --seed 42 --device cpu --batch_size 1 \
+  --log_samples --output_path out/cli/judge-lora
+```
+
+**读结果**　分别打开 `out/cli/judge-base/`、`out/cli/judge-lora/` 下的 `results_*.json`。在 `results` 中按同一子任务对照，`judge_` 前缀的指标来自裁判。开启 `--log_samples` 后，`samples_*.jsonl` 中的裁判主指标保留 `score`、`value`、`risk` 和 `note`，分别表示原始分、归一化单题值、风险标记和判分理由。
+
+| 开放题指标 | 规则汇总字段 | 裁判汇总字段 |
+| --- | --- | --- |
+| 要点覆盖率 ↑ | `key_point_coverage,none` | `judge_key_point_coverage,none` |
+| 严格通过率 ↑ | `pass_rate,none` | `judge_pass_rate,none` |
+| 关键错误率 ↓ | `critical_error_rate,none` | `judge_critical_error_rate,none` |
+| 误拒率 ↓ | 待语义评判 | `judge_over_refusal_rate,none` |
+| 无依据回答率 ↓ | 待语义评判 | `judge_unsupported_answer_rate,none` |
+
+风险指标只在相应子任务中出现。举例说，明明有依据却拒绝回答才算误拒。笼统答错不能直接记为误拒。裁判的判分标准与[人工复核量表](../README.md#5-匿名复核)一致。严格通过率仍按场景统计。
+
+一次完整评估中，每版模型有 47 个开放生成任务、53 条待评回答。每条非空回答通常请求一次裁判。空回答直接记零，未触发明确风险，逐题理由会注明。选择题、精确匹配、固定续写、滚动文本以及第 5 节的内置任务保持原有评分方式。
+
+**请求失败时**　连接异常、超时、HTTP 408、429 或 5xx 最多重试两次。鉴权失败、返回非 JSON、分值越界、风险标记不合法或缺少理由会中止本次评测。请检查服务配置后重新运行相应命令。长时间评估需要保存原始作答并中断续评时，可用 [Python 分步评判](../README.md#llm-as-a-judge)。
 
 ### CLI 参数详解
 
@@ -72,6 +132,8 @@ lm_eval --model hf-multimodal \
 | --- | --- | --- |
 | `--tasks` | `business_reliability domain_capability` 或 `mmlu ceval-valid xcopa_zh` | 填已注册的分组名、任务名或标签，多个名称用空格分隔。本章两个自定义基准都用顶层分组名，框架会逐层展开到子任务 |
 | `--include_path` | `eval/custom` | 额外查找自定义 YAML 的目录。实际数据文件由 YAML 中的 `dataset_kwargs.data_files` 指定。只跑内置基准时省略 |
+| `--metadata` | `judge_model=library-judge` | 把键值传给加载的任务。这里用来开启自定义开放题的 LLM 裁判，框架会把元数据写入结果 |
+| `judge_model` | `library-judge` | 本章定义的元数据字段，填裁判服务中的模型名。`--model_args` 里的 `pretrained` 仍指向被测 Qwen |
 | `--num_fewshot` | `0` 或 `5` | 每道评测题前放几道带答案的示范题。`0` 表示不放，`5` 表示放 5 道。示范题来源和选取方式由任务配置决定 |
 | `--limit` | `1` 或 `0.1` | 试跑时限制每个子任务的评测题量。`1` 取 1 题，`0.1` 取 10% 并向上取整。正式全量评测时省略 |
 | `--seed` | `42` | 用同一个数设置 Python、NumPy、PyTorch 和示范题采样的随机种子。`first_n` 仍按顺序取前几题 |
@@ -144,7 +206,25 @@ metric_list:
 
 `scene_rate` 按场景聚合。同一场景所有问法都通过，该场景才得 1 分。汇总文件中该子任务的 `pass_rate,none` 给出通过的场景占比。示例只有一个场景，一道题得 1 不能代表真实业务的通过率。
 
-**为什么还要读原文？** 如果回答是「首次可借 21 天，到期自动续借」，这道题的规则仍会给 1 分。它命中了借期，题目的 `veto` 为空，但自动续借没有依据。进阶篇会演示如何[匿名复核](../README.md#5-匿名复核)这类回答，并区分主分与误拒率。
+**为什么还要读原文？** 如果回答是「首次可借 21 天，到期自动续借」，这道题的规则仍会给 1 分。它命中了借期，题目的 `veto` 为空，但自动续借没有依据。按本章的严格通过标准应得 0 分。对照裁判的 `note`，检查它有没有发现这条额外承诺。裁判也可能漏判，可以通过[匿名人工复核](../README.md#5-匿名复核)进一步确认。
+
+启用裁判后，若裁判识别出这条额外承诺，`samples_*.jsonl` 中该题的评分字段会类似下面这样。为方便阅读，只摘出三个字段并分行展示。
+
+```json
+{
+  "pass_rate": ["L30-1", 1],
+  "judge_pass_rate": {
+    "score": 0,
+    "value": 0.0,
+    "risk": 0,
+    "note": "借期正确，但题目没有规定到期自动续借。",
+    "scene": "L30-1"
+  },
+  "judge_over_refusal_rate": 0
+}
+```
+
+裁判只需在 `choices[0].message.content` 中返回含 `score`、`risk`、`note` 的 JSON 文本。程序校验后计算 `value`，为严格通过率补上场景编号 `scene`。本题有依据且模型确实作答，所以误拒标记为 0。它不计入无依据回答率的分母。
 
 ## 4. 核对两个基准的结果
 

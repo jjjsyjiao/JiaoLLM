@@ -19,6 +19,7 @@ if __name__ == "__main__":
         train_data=ROOT / "dataset/example.jsonl",
         device="cpu",
         batch_size=1,
+        judge_model=None,  # 填入服务中的裁判模型名即可追加 LLM 评分。连接配置见 eval/README.md。
         out=ROOT / "out/api-pair",
     )
     evaluate_models(experiment)

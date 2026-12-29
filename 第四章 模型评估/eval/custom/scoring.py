@@ -30,6 +30,13 @@ def scene_rate(items):
     return sum(all(values) for values in scenes.values()) / len(scenes)
 
 
+def aggregate_judgments(items):
+    """保留逐题裁判理由，汇总时只取归一化分值。严格通过率按场景计算。"""
+    if "scene" in items[0]:
+        return scene_rate((item["scene"], item["value"]) for item in items)
+    return math.fsum(item["value"] for item in items) / len(items)
+
+
 def key_point_coverage(doc, results):
     """每个 checks 条目是一项要点。"""
     hits, _ = details(doc, results[0])

@@ -6,10 +6,12 @@
 
 | 实战 | 从哪里开始 | 得到什么 |
 | --- | --- | --- |
-| [基础实战 · CLI 命令行](#基础实战cli-命令行) | 用 `lm_eval` 选择[内置基准](#用内置基准评估通用能力)或两个自定义基准，分别评估底座和 LoRA | 两份框架评分和逐题记录 |
-| [进阶实战 · Python API](#进阶实战python-api) | 打开 [eval/compare.py](./eval/compare.py)，在代码里选择模型与任务 | 自动配对的 HTML 对比报告、分组指标和匿名复核题单 |
+| [基础实战 · CLI 命令行](#基础实战cli-命令行) | 用 `lm_eval` 选择[内置基准](#用内置基准评估通用能力)或两个自定义基准，分别评估底座和 LoRA | 原生 JSON 汇总和逐题记录。可在同一轮增加[裁判评分](./eval/custom/README.md#llm-as-a-judge) |
+| [进阶实战 · Python API](#进阶实战python-api) | 打开 [eval/compare.py](./eval/compare.py)，在代码里选择模型与任务 | 规则、[LLM 裁判](./eval/README.md#llm-as-a-judge)和[人工复核](./eval/README.md#5-匿名复核)可分别生成 HTML 对比报告 |
 
 两种方式独立运行。评估自定义任务时，两者直接读取 [eval/custom/](./eval/custom/) 下的同一套配置和样本，评测前无需生成或导出。通用能力评估使用框架内置任务。
+
+**只想看两种模型怎么回答**，先按默认命令跑规则评测。**想判断同义表达、额外承诺或误拒**，再看 [LLM-as-a-Judge](#llm-as-a-judge)。裁判默认关闭，原有的离线评分和匿名人工复核都能独立使用。
 
 ```text
 eval/
@@ -20,13 +22,15 @@ eval/
 │   ├── …                             其余分组、60 个子任务的 YAML 和配套 JSONL
 │   ├── passages.jsonl                三个滚动文本任务共用的段落
 │   ├── continuation.py               让固定续写保留原始上下文
+│   ├── open_answer.yml               开放题共用的任务配置
+│   ├── judge.py                      裁判提示词、请求和原生 CLI 指标
 │   ├── scoring.py                    自定义单题评分和场景聚合
 │   └── blueprint.csv                 任务、分组、数据文件及指标索引
 ├── compare.py                        进阶实战的 Python 入口
 ├── run.py                            组织实验，依次运行两版模型
 ├── inference.py                      加载任务和模型，调用 harness
 ├── report.py                         汇总与生成对比报告
-└── review.py                         匿名复核
+└── review.py                         裁判补评、匿名配对和复核校验
 ```
 
 | 层次 | 要回答的问题 | 本章怎么测 |
@@ -48,7 +52,7 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-测试无需下载模型。基础篇在临时目录创建一个微型模型，实际运行 `lm_eval` 命令。进阶篇使用固定响应检查全部 60 个自定义任务、场景统计、复核和报告。显示 `OK` 说明流程可用，测试分数不能衡量 Qwen 的能力。
+测试无需下载模型或提供密钥。基础篇在临时目录创建一个微型模型，实际运行 `lm_eval` 命令。进阶篇使用固定响应检查全部 60 个自定义任务、场景统计、复核和报告。裁判接口测试会在 `127.0.0.1` 的随机端口启动临时服务，退出时关闭。测试分数不能衡量 Qwen 的能力。
 
 下载完整的 [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) 到本地。已有模型可以跳过下载。使用其他本地路径时，在命令行中修改 `pretrained`，在 Python 代码中修改 `model_dir`。
 
@@ -70,6 +74,19 @@ python trainer/train_lora.py --data dataset/example.jsonl
 [训练脚本](./trainer/train_lora.py)只在语言层的注意力和前馈投影上训练 LoRA。视觉模块和底座保持冻结。默认 3 轮，每批 1 条，累积 8 批后更新一次，学习率 `1e-4`，`rank=8`、`alpha=16`、`dropout=0.05`。末尾不足 8 批也会更新，因此示例一共更新 6 步。训练完成后适配器在 `out/adapter/`。
 
 训练只计算当轮助手回复与结束标记的损失。输入和回答合计超过默认 512 个词元时会跳过该轮，请查看终端里的跳过数。可以调整 `--max-length`，再执行 `--check-data`。
+
+## LLM-as-a-Judge
+
+两种入口都可以请另一个模型给开放题评分。开启前需要一个已部署的 Chat Completions 兼容服务，支持 JSON 对象输出。设置 `JUDGE_BASE_URL` 指向服务根路径，例如 `http://127.0.0.1:8000/v1`。服务要求认证时另设 `JUDGE_API_KEY`。将示例中的 `library-judge` 换成实际裁判模型名。
+
+| 入口 | 如何启用 | 去哪里看结果 |
+| --- | --- | --- |
+| [原生 CLI 的完整命令](./eval/custom/README.md#llm-as-a-judge) | 在评估两个自定义基准的命令中加 `--metadata judge_model=library-judge` | 同一份 `results_*.json` 同时包含规则分和 `judge_` 开头的裁判分，逐题文件中包含理由 |
+| [Python API 新实验](./eval/README.md#新实验同时生成两份报告) | `Config(judge_model="library-judge", ...)` | 保留 `report.html`，另外生成 `report_judge.html` |
+| [已有 Python 作答补评](./eval/README.md#给已有作答补评或中断续评) | `python eval/report.py out/api-pair --judge-model library-judge` | 复用已有作答和已完成的裁判评分，无需重新运行原模型或 LoRA |
+| [人工复核](./eval/README.md#5-匿名复核) | 独立填写匿名题单并用 `--grades` 导入 | 单独生成 `report_reviewed.html` |
+
+完整题库每版模型有 53 条开放题回答需要语义评判。选择题、精确匹配和文本诊断保留原评分。只有启用裁判后才会向指定服务发送问题、参考答案、判据说明和回答。公司内部评测请使用获准的裁判服务，并抽查裁判与人工判定不一致的题目。
 
 ## 基础实战（CLI 命令行）
 
@@ -194,6 +211,8 @@ python eval/public_data.py
 | 文件 | 用途 |
 | --- | --- |
 | `report.html` | 直接在浏览器中打开。查看总体、分组和任务分数，可搜索自定义题目的回答 |
+| `report_judge.html`、`summary_judge.json`、`judge.jsonl` | 启用裁判后生成。分别保存对比报告、指标汇总与逐题判分理由 |
+| `report_reviewed.html`、`summary_reviewed.json` | 导入匿名人工评分后生成的报告与汇总 |
 | `summary.json` | 保存各项分数、样本或场景数和前后差值。比率差以小数保存，网页换算成百分点 |
 | `base.jsonl`、`lora.jsonl` | 每个已评模型一份。自定义题保留逐题作答，内置题保留题号、候选得分和判分 |
 | `run.json` | 模型与题库摘要、评测参数、随机种子和软件版本 |
@@ -201,7 +220,7 @@ python eval/public_data.py
 
 先看指标的方向和分母，再展开样本。严格通过率要求同场景的所有问法都通过。要点覆盖率允许部分命中。困惑度反映参考文本的可预测性，不能据此推断问答通过率。各项单独报告，不把不同任务的分数直接相加。
 
-开放题先按规则筛查，正则表达式可能误判否定句和同义表达。**误拒率和无依据回答率在复核前显示为“待复核”**。按[匿名复核说明](./eval/README.md#5-匿名复核)填写题单后可离线生成 `report_reviewed.html`，保留原始初筛报告。
+开放题先按规则筛查，正则表达式可能误判否定句和同义表达。**误拒率和无依据回答率在规则报告中显示为“待复核”**。开启 LLM 裁判或导入人工复核结果后，相应报告会按各自的适用题目统计这两项指标。
 
 ## 替换成自己的数据
 
@@ -224,7 +243,7 @@ python scripts/web_demo.py
 | [训练](./trainer/train_lora.py) · [数据处理](./utils/sft_data.py) · [损失](./trainer/loss.py) | 一条多轮对话如何拆成训练样本 |
 | [业务可靠性](./eval/custom/_business_reliability.yaml) · [领域能力](./eval/custom/_domain_capability.yaml) · [评分函数](./eval/custom/scoring.py) | 如何从基准找到分组、子任务与评分规则 |
 | [模型推理](./eval/inference.py) · [评测入口](./eval/run.py) | 两版模型如何在同一批题上运行 |
-| [匿名复核](./eval/review.py) · [报告](./eval/report.py) | 如何按任务和场景汇总，并复查具体回答 |
+| [LLM 裁判](./eval/custom/judge.py) · [匿名复核](./eval/review.py) · [报告](./eval/report.py) | 如何判定开放题、按任务和场景汇总，并复查具体回答 |
 | [网页演示](./scripts/web_demo.py) · [合并导出](./export/merge_lora.py) | 如何切换适配器与合并模型 |
 
 本章使用 [lm-evaluation-harness v0.4.13](https://github.com/EleutherAI/lm-evaluation-harness/tree/v0.4.13)。依赖版本见 [requirements.txt](./requirements.txt)。

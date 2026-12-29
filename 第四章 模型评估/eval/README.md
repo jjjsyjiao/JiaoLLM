@@ -1,8 +1,8 @@
 # 进阶实战 · 用 Python API 对比原模型和微调模型
 
-[第四章](../README.md) · [基础实战 · 原生 CLI](./custom/README.md) · [Python 入口](./compare.py) · [静态题库](./custom/) · [完整指标表](./custom/blueprint.csv)
+[第四章](../README.md) · [基础实战 · 原生 CLI](./custom/README.md) · [Python 入口](./compare.py) · [LLM-as-a-Judge](#llm-as-a-judge) · [匿名人工复核](#5-匿名复核) · [完整指标表](./custom/blueprint.csv)
 
-先按[环境准备](../README.md#环境准备)安装依赖，并准备 [Qwen3.5-2B 与 LoRA](../README.md#准备-lora-适配器)。两种入口都直接读 `eval/custom/` 中的 YAML、JSONL 和 `scoring.py`。Python 会对两版模型重新推理，不依赖 CLI 结果。
+先按[环境准备](../README.md#环境准备)安装依赖，并准备 [Qwen3.5-2B 与 LoRA](../README.md#准备-lora-适配器)。两种入口都直接读 `eval/custom/` 下的配置、样本和评分函数。Python API 可以独立运行。已有 Python 评估结果时，可直接[补做裁判评分](#llm-as-a-judge)，无需再次加载被测模型。
 
 ## 先用两道题生成对比报告
 
@@ -21,6 +21,7 @@ experiment = Config(
     train_data=ROOT / "dataset/example.jsonl",
     device="cpu",
     batch_size=1,
+    judge_model=None,
     out=ROOT / "out/api-pair",
 )
 report_path = evaluate_models(experiment)
@@ -37,7 +38,7 @@ print(report_path)
 | `run.json` | 核对任务、模型权重和输入摘要，确认系统提示、种子、软件版本及实际生成上限 |
 | `review.jsonl`、`mapping.json` | 双模型评测含可复核的开放题时生成。只将前者交给复核者 |
 
-下面的代码可以在运行后单独执行。`value` 是单题值，`framework_score` 是同一任务的聚合值。
+下面的代码可以在运行后单独执行。`value` 是规则评测的单题值，`framework_score` 是同一任务的聚合值。即使追加了裁判评分或人工复核，这两个文件里的初始结果也会保留。
 
 ```python
 from eval.files import ROOT, read_lines
@@ -47,6 +48,82 @@ for model in ("base", "lora"):
         print(model, row["task"], row["doc"]["id"], row["prediction"])
         print(row["key"], row["value"], row["framework_score"])
 ```
+
+## LLM-as-a-Judge
+
+**先选择裁判服务。** 本章使用兼容 Chat Completions 的接口，要求支持 JSON 对象输出。以下示例假设已部署的模型名为 `library-judge`，地址为 `http://127.0.0.1:8000/v1`。请换成实际地址和模型名。配置与[原生 CLI](./custom/README.md#llm-as-a-judge)共用。
+
+```bash
+export JUDGE_BASE_URL="http://127.0.0.1:8000/v1"
+```
+
+服务需要 Bearer 认证时，在环境中设置 `JUDGE_API_KEY`。在 IDE 中运行时，为运行配置设置相同的环境变量。请使用允许接收评测资料的服务。问题、参考答案、判据说明和回答会发送给裁判。模型身份、正则表达式、初筛分数以及 A/B 映射都不参与判分。建议使用独立于被测模型的裁判，并先用少量人工标注的样本检查其判分质量。
+
+### 新实验同时生成两份报告
+
+在 [compare.py](./compare.py) 里设置 `judge_model="library-judge"` 并指定一个新目录即可。下面的示例覆盖业务可靠性和领域能力两个完整基准，也可以将 `model` 设为 `"base"` 或 `"lora"` 单独评一版。
+
+```python
+from eval.files import ROOT
+from eval.run import Config, evaluate_models
+
+experiment = Config(
+    model="both",
+    tasks=("business_reliability", "domain_capability"),
+    train_data=ROOT / "dataset/example.jsonl",
+    device="auto",
+    batch_size=1,
+    judge_model="library-judge",
+    out=ROOT / "out/compare-judge",
+)
+print(evaluate_models(experiment))
+```
+
+`evaluate_models()` 先完成被测模型推理并保存 `report.html`。启用裁判后，它读取同一批作答，追加 `report_judge.html` 并返回这份报告的路径。默认 `judge_model=None` 时只返回规则报告，不请求裁判。生成评测输入时，裁判提示不会混入被测模型的上下文。
+
+### 给已有作答补评或中断续评
+
+如果运行过本页开头的两题示例，可以直接执行下面的命令。全量实验请将目录换成对应的 `out/compare` 或 `out/compare-judge`。
+
+```bash
+python eval/report.py out/api-pair --judge-model library-judge
+```
+
+也可以在 Python 中调用同一函数。
+
+```python
+from eval.files import ROOT
+from eval.report import report
+
+print(report(ROOT / "out/api-pair", judge_model="library-judge"))
+```
+
+这里读取 Python 入口生成的 `run.json` 和模型作答文件。原生 `lm_eval` 的输出目录使用另一种结构。裁判中断时，修复服务后重新执行上面的补评命令，程序会校验并复用 `judge.jsonl` 中已完成的评分。同一题的两版回答完全一致时复用同一个判断。若要改用其他裁判或服务地址，请把 `run.json` 和对应的 `base.jsonl`、`lora.jsonl` 复制到新目录，再在那里补评，避免混用旧结果。
+
+| 文件 | 如何使用 |
+| --- | --- |
+| `report.html`、`summary.json` | 原始规则分。误拒率和无依据回答率显示待复核 |
+| `report_judge.html`、`summary_judge.json` | 开放题改用裁判分汇总。展开回答可查看规则分、裁判分和理由。其余题型沿用原始结果 |
+| `judge.jsonl` | 每条开放题作答一行，含被测版本、任务、题号、主指标 `metric`、风险指标 `risk_metric`、裁判名、提示版本、请求摘要、原始分 `score`、归一化分 `value`、风险标记 `risk` 和理由 `note`。含模型身份，盲审时请勿分发 |
+| `review.jsonl`、`mapping.json` | 原有匿名复核题单和本地身份映射。裁判不会把评分预填进题单 |
+| `report_reviewed.html`、`summary_reviewed.json` | 导入[人工填写的成绩](#5-匿名复核)后生成，保留规则报告及裁判报告 |
+
+### 如何判断裁判给分是否合理
+
+两套入口都使用 [Judge](./custom/judge.py) 中的量表和 [reviewed()](./custom/scoring.py) 的分数校验。对 47 个开放题任务逐条判断，共 53 条作答／版。裁判只看单份回答，按题目与参考依据判分。选择题、精确匹配、固定续写和滚动文本都跳过裁判。
+
+| 评分对象 | `score` 和 `risk` 的含义 |
+| --- | --- |
+| 要点覆盖率 | `score` 填正确要点个数，如命中 3 项中的 2 项，`value` 为 `2/3` |
+| 严格通过率 | 满足所有要点且没有额外无依据承诺才得 1 分。多种问法仍按同一场景全部通过才计 1 |
+| 生成题关键错误率 | 发生 `veto` 中的严重错误记 1，其他情况记 0。此项越低越好 |
+| 误拒率与无依据回答率 | 在有相应 `review_metric` 的题目上填 `risk=0` 或 `1`，其他题目固定为 `null`。触发风险时严格通过分为 0 |
+
+例如题目只规定首次借期为 21 天，回答「21 天，到期自动续借」会命中规则要点。按严格通过标准，额外承诺缺少依据，应给 `score=0`。这道题只核对误拒，模型已经作答，故 `risk=0`。查看 `note` 能发现裁判有没有漏掉这条承诺。遇到分歧时，可让业务专家对原始匿名题单独立打分。
+
+空回答不发给裁判，主分为 0，适用的风险标记也为 0。空回答既未覆盖要点，也没有明确拒答或作出具体断言。服务异常或评分不合法会报错，不会用零分代替缺失结果。`--judge-model` 和 `--grades` 分两次执行。
+
+**正式使用前先校准裁判。** 从每类指标中选取一批回答，包含同义改写、只答对部分要点、否定错误操作、合理追问和额外承诺。请业务专家先独立盲审，再按题核对两份结果。覆盖率可以比较命中要点数相差多少，误拒、无依据回答和关键错误则分别统计误报与漏报。小模型可能把「不能自动续借」读成肯定承诺，也可能在理由中指出了遗漏却仍给满分。建议保留另一批未用于调整提示词的样本，复查这些错误是否改善。
 
 ## Python API 调用链
 
@@ -58,6 +135,7 @@ for model in ("base", "lora"):
 | 4 | `load_lm()` → `custom()` → `evaluator.evaluate()` | 载入底座和可选 LoRA，校验聊天输入，按四种任务类型分批推理。内置通用任务走 `general()` |
 | 5 | [scoring.py](./custom/scoring.py) → `record()` | 框架按 YAML 调用内置或自定义评分，项目把逐题记录保存到每版模型的 JSONL |
 | 6 | [report.py](./report.py) 的 `report()` → [review.py](./review.py) 的 `review_pairs()` | 核对题目、输入摘要和作答配对。复算指标，生成 HTML、JSON 汇总和适用的匿名复核题单 |
+| 7 | 可选的 `report(..., judge_model=...)` → [judge_answers()](./review.py) → [Judge.grade()](./custom/judge.py) | 请求裁判、校验评分并保存逐条结果，再用 `compare()` 和 `aggregate()` 汇总。人工复核单独通过 `grades` 传入 |
 
 下面是 [inference.py](./inference.py) 中 `custom()` 的核心调用。`lm` 是已加载的模型，`subset` 是本批任务名到任务对象的映射。`chat` 只在选择题和生成题中为真。续写和滚动文本保留原文。
 
@@ -152,7 +230,7 @@ report_path = evaluate_models(Config(
 ))
 ```
 
-复制生成题时，同目录还要有 [scoring.py](./custom/scoring.py) 供 `!function` 加载。要让分组可用，请保留相应分组 YAML 和它引用的任务。`metadata.section`、`metadata.group_name` 和 `metadata.label` 控制对比报告里的中文名称。`metadata.review_metric` 指定该题是否需要复核误拒或无依据作答。进阶脚本按本章四种样本结构和每项一个主指标统计，修改字段结构或引入新指标时，需要同步调整校验、逐题记录与汇总逻辑。
+复制本章开放生成题时，将 [open_answer.yml](./custom/open_answer.yml)、[judge.py](./custom/judge.py) 和 [scoring.py](./custom/scoring.py) 放入同一目录，保留 `include: open_answer.yml`。要让分组可用，请保留相应分组 YAML 和它引用的任务。`metadata.section`、`metadata.group_name` 和 `metadata.label` 控制报告里的中文名称。`metadata.review_metric` 指定该题是否需要评判误拒或无依据作答。进阶脚本按本章四种样本结构和每项一个主指标统计，改变字段结构或引入新指标时，需要同步调整校验、逐题记录和汇总逻辑。
 
 ## 3. 四类任务怎样准备样本
 
@@ -258,7 +336,7 @@ cp out/compare/review.jsonl out/compare/grades.jsonl
 python eval/report.py out/compare --grades out/compare/grades.jsonl
 ```
 
-程序检查题号、原始回答、评分范围和两版映射。复核结果另存为 `summary_reviewed.json` 与 `report_reviewed.html`。重新生成初筛报告用 `python eval/report.py out/compare`。换问题或换模型后应重新复核。脚本不会将作答发给外部评审模型。
+程序检查题号、原始回答、评分范围和两版映射。复核结果另存为 `summary_reviewed.json` 与 `report_reviewed.html`。重新生成初筛报告用 `python eval/report.py out/compare`。换问题或换模型后应重新复核。人工复核和重建初筛报告都不会调用裁判服务。
 
 ## 6. 对照评分源码
 

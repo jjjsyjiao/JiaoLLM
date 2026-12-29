@@ -1,5 +1,6 @@
 task: qa_43
 tag: ch4_qa
+include: open_answer.yml
 dataset_path: json
 dataset_kwargs:
   data_files:

@@ -1,0 +1,4 @@
+# 仅供开放生成题 include。保留各任务原有的 process_results 和主指标。
+class: !function judge.OpenAnswerTask
+judge_validate: !function scoring.reviewed
+judge_aggregate: !function scoring.aggregate_judgments

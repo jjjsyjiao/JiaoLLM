@@ -1,4 +1,5 @@
 lm-eval[hf]==0.4.13
+httpx>=0.27,<1
 transformers==5.27.0
 peft==0.22.0
 # Apple Silicon 使用经过本地训练和离线测试的 PyTorch 版本。

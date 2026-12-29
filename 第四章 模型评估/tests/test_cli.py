@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from judge_server import judge_server
+
 ROOT = Path(__file__).resolve().parents[1]
 CUSTOM = ROOT / "eval/custom"
 
@@ -65,7 +67,7 @@ class CLITest(unittest.TestCase):
         used = set()
         for args in readme_commands(guide).values():
             used.update(arg for arg in args if arg.startswith("--"))
-            for flag in ("--model_args", "--gen_kwargs"):
+            for flag in ("--model_args", "--gen_kwargs", "--metadata"):
                 if flag in args:
                     value = args[args.index(flag) + 1]
                     used.update(re.findall(r"(?:^|,)\s*(\w+)=", value))
@@ -78,12 +80,23 @@ class CLITest(unittest.TestCase):
         chapter = readme_commands(ROOT / "README.md")
         guide = readme_commands(CUSTOM / "README.md")
         paths = {"out/cli/base", "out/cli/lora"}
-        for commands in (chapter, guide):
-            self.assertEqual({p for p, args in commands.items() if "--include_path" in args}, paths)
+        self.assertEqual({p for p, args in chapter.items() if "--include_path" in args}, paths)
+        self.assertEqual(
+            {p for p, args in guide.items() if "--include_path" in args},
+            paths | {"out/cli/judge-base", "out/cli/judge-lora"},
+        )
         for mode in ("base", "lora"):
             path = f"out/cli/{mode}"
             self.assertEqual(chapter[path], guide[path])
             args = guide[path]
+            self.assertNotIn("--metadata", args)
+            # 两种方式只改变裁判开关和输出目录，确保原始模型的推理参数完全相同。
+            judged = guide[f"out/cli/judge-{mode}"].copy()
+            idx = judged.index("--metadata")
+            self.assertEqual(judged[idx + 1], "judge_model=library-judge")
+            del judged[idx : idx + 2]
+            judged[judged.index("--output_path") + 1] = path
+            self.assertEqual(judged, args)
             start = args.index("--tasks") + 1
             stop = next(i for i in range(start, len(args)) if args[i].startswith("--"))
             self.assertEqual(args[start:stop], ["business_reliability", "domain_capability"])
@@ -127,6 +140,7 @@ class CLITest(unittest.TestCase):
                 "--system_instruction",
                 "--apply_chat_template",
                 "--gen_kwargs",
+                "--metadata",
             }
             self.assertFalse(custom_flags.intersection(args))
 
@@ -144,7 +158,7 @@ class CLITest(unittest.TestCase):
         self.assertEqual(len({d["id"] for d in docs}), 68)
         self.assertEqual(len(datasets), 58)
 
-    def evaluate(self, *tasks, chat):
+    def evaluate(self, *tasks, chat, judge_model=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
@@ -178,6 +192,10 @@ class CLITest(unittest.TestCase):
             command.extend(["--apply_chat_template", "--system_instruction", "你是青禾图书馆助手。"])
             # 使用微型分词器的编号，验证命令行能把两个结束符传到生成请求。
             command.extend(["--gen_kwargs", "eos_token_id=[0,1]"])
+        if judge_model:
+            command.extend(["--metadata", f"judge_model={judge_model}"])
+            # 保证生成一个非空的 A；否则微型模型只生成 EOS，不会请求裁判。
+            command[command.index("--gen_kwargs") + 1] += ",max_gen_toks=1,forced_eos_token_id=3"
         env = dict(
             os.environ,
             PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
@@ -225,6 +243,34 @@ class CLITest(unittest.TestCase):
                     else:
                         self.assertTrue(args["arg_0"].startswith("system|你是青禾图书馆助手。user|"))
                         self.assertTrue(args["arg_0"].endswith("assistant|"))
+
+    def test_native_judge_adds_metrics_only_for_open_answers(self):
+        with judge_server() as requests:
+            report, logs = self.evaluate(
+                "business_reliability", "domain_capability", chat=True, judge_model="library-judge"
+            )
+        self.assertEqual(len(requests), 53)
+        self.assertNotIn("local-test", json.dumps([report, logs]))
+        scores = report["results"]
+        self.assertEqual(scores["qa_02"]["key_point_coverage,none"], 0)
+        self.assertAlmostEqual(scores["qa_02"]["judge_key_point_coverage,none"], 1 / 3)
+        self.assertEqual(scores["qa_30"]["judge_pass_rate,none"], 0)
+        self.assertEqual(scores["qa_30"]["judge_over_refusal_rate,none"], 1)
+        self.assertEqual(scores["qa_31"]["judge_unsupported_answer_rate,none"], 1)
+        self.assertEqual(scores["qa_35"]["judge_critical_error_rate,none"], 1)
+        self.assertFalse(report["higher_is_better"]["qa_35"]["judge_critical_error_rate"])
+        self.assertTrue(report["higher_is_better"]["qa_02"]["judge_key_point_coverage"])
+        self.assertEqual(logs["qa_02"][0]["judge_key_point_coverage"]["note"], "测试裁判 <复核依据>")
+        for name in ("qa_01", "qa_03", "qa_05", "qa_28", "qa_46"):
+            self.assertFalse(any(k.startswith("judge_") for k in scores[name]))
+        for payload, item in requests:
+            self.assertEqual(payload["model"], "library-judge")
+            self.assertEqual(payload["messages"][0]["role"], "system")
+            self.assertEqual(
+                set(item), {"question", "reference", "checks", "veto", "answer", "metric", "risk_metric"}
+            )
+            self.assertEqual(item["answer"], "A")
+            self.assertTrue(all(isinstance(v, str) for v in item["checks"] + item["veto"]))
 
     def test_native_qa_uses_chat_and_custom_scoring(self):
         report, logs = self.evaluate("ch4_qa", chat=True)
